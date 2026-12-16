@@ -33,7 +33,7 @@ function list(){
     const b=action(s.name,()=>{closeList();$('query').value='';select(s);window.scrollTo(0,0)},sub===s?'selected':'');
     b.style.setProperty('--dot',colors[i%colors.length]);
     b.setAttribute('aria-pressed',String(s===sub));
-    b.append(make('b',fmt(average(s.marks))));
+    b.append(make('b',fmt(s.reported??average(s.marks))+(s.mismatch?' *':'')));
     $('list').append(b);
   });
   if(!$('list').childElementCount)$('list').append(make('p','Предмет не найден'));
@@ -56,8 +56,14 @@ function select(s){
 }
 function render(){
   const a=average(sub.marks),b=average(sub.marks.concat(added));
-  $('now').textContent=fmt(a);$('next').textContent=fmt(b);
-  $('delta').hidden=!added.length||a==null;
+  $('now').textContent=fmt(sub.reported??a);
+  $('next').textContent=fmt(added.length?b:(sub.reported??a));
+  $('next').previousElementSibling.textContent=sub.mismatch?'Прогноз ≈':'Прогноз';
+  let note=$('diffNote');
+  if(!note){note=make('p','');note.id='diffNote';$('tip').after(note)}
+  note.hidden=!sub.mismatch;
+  note.textContent=sub.mismatch?'* В eSchool '+fmt(sub.reported)+', по доступным оценкам '+fmt(a)+'. Прогноз приблизительный.':'';
+  $('delta').hidden=!added.length||a==null||!!sub.mismatch;
   $('delta').textContent=(b>a?'+':'')+fmt(b-a);
   $('delta').classList.toggle('minus',b<a);
   $('tip').textContent=added.length?'Добавлено в прогноз · '+added.length+'   /   В журнале без изменений':'Нажми на оценку, чтобы увидеть прогноз';
@@ -95,7 +101,7 @@ $('info').onclick=()=>{
   const sum=arr=>[arr.reduce((s,x)=>s+x.value*x.weight,0),arr.reduce((s,x)=>s+x.weight,0)];
   const line=arr=>{const [p,q]=sum(arr);return q?num(+p.toFixed(5))+' ÷ '+num(+q.toFixed(5))+' = '+fmt(average(arr)):'Пока нет оценок'};
   modal('Средневзвешенный балл','Умножаем каждую оценку на её коэффициент. Сумму делим на сумму коэффициентов. Округляем только результат.',
-    'Сейчас · '+line(sub.marks),'Прогноз · '+line(sub.marks.concat(added)),
+    'По доступным оценкам · '+line(sub.marks),'Прогноз · '+line(sub.marks.concat(added)),
     'Пропуски не учитываются. Итоговую оценку выставляет учитель.');
 };
 function change(){
@@ -119,7 +125,7 @@ function load(d){
 function lock(){
   key=null;data=null;period=null;sub=null;drafts.clear();added=[];
   $('board').hidden=true;
-  for(const id of ['period','list','title','history','added','stamp','now','next','delta','qty','tip'])$(id).replaceChildren();
+  for(const id of ['period','list','title','history','added','stamp','now','next','delta','qty','tip','diffNote'])$(id)?.replaceChildren();
   promptKey();
 }
 function promptKey(){
