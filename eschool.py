@@ -1,5 +1,6 @@
 """Read the student's own visible eSchool grade table and work cards."""
 import re
+import traceback
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
@@ -77,7 +78,7 @@ TABLE = r"""() => {
 def dismiss_notice(page):
     # The optional duplicate-email notice must not change any profile settings.
     for button in page.get_by_role('button', name=re.compile('Закрыть')).all():
-        if button.is_visible():
+        if button.is_visible() and button.evaluate("e=>getComputedStyle(e).opacity!=='0' && !e.closest('[aria-hidden=true]')"):
             button.click(timeout=3000)
             break
 
@@ -109,9 +110,14 @@ def read_card(page, cell, values):
         raise JournalError('Изменился порядок оценок.')
     # Center both axes so sticky columns cannot swallow the click.
     m.evaluate("e=>e.scrollIntoView({block:'center',inline:'center',behavior:'instant'})")
-    m.click(timeout=5000)
+    m.click(timeout=7000)
     label = page.get_by_text(WEIGHT).filter(visible=True).last
-    label.wait_for(timeout=6000)
+    try:
+        label.wait_for(timeout=6000)
+    except Exception:
+        if page.get_by_text(re.compile(r'Информация о работе', re.I)).filter(visible=True).count():
+            raise JournalError('Карточка открылась без поля веса.') from None
+        raise
     text = label.evaluate("""e=>{
       let p=e.parentElement.parentElement.parentElement, base=p;
       for(let i=0;i<6 && p && p!==document.body;i++,p=p.parentElement){
@@ -121,17 +127,26 @@ def read_card(page, cell, values):
       return base.innerText;
     }""")
     kind, weight = parse_card(text, values)
-    page.get_by_text('Учебный предмет', exact=True).first.click(timeout=5000)
-    label.wait_for(state='hidden', timeout=3500)
+    # Click the neutral heading. The sticky table header may be covered by the popup.
+    heading = page.get_by_text('Оценки за период', exact=True).filter(visible=True).last
+    if heading.count() and heading.evaluate("e=>!e.closest('a,button')"):
+        heading.click(timeout=3500)
+    else:
+        page.get_by_text('Учебный предмет', exact=True).first.click(timeout=3500)
+    if label.count():
+        page.mouse.move(1,1)
+        label.wait_for(state='hidden', timeout=3500)
     return kind, weight
 
 
 def read_period(page, label):
     select_period(page, label)
+    print('Период загружен.', flush=True)
     rows = page.evaluate(TABLE)
     if not rows:
         raise JournalError('Не распознана таблица оценок.')
     subjects = []
+    verified = False
     for row in rows:
         marks = []
         for cell in row['cells']:
@@ -139,6 +154,9 @@ def read_period(page, label):
                 raise JournalError('Не найдена дата урока.')
             values = parse_marks(cell['text'])
             kind, weight = read_card(page, cell, values)
+            if not verified:
+                print('Первая карточка проверена.', flush=True)
+                verified = True
             marks.extend(dict(value=v, weight=weight, kind=kind, date=cell['date']) for v in values)
         reported = row['reported'].replace(',', '.')
         if re.fullmatch(r'[1-5](?:\.\d+)?', reported):
@@ -151,15 +169,17 @@ def read_period(page, label):
     return dict(label=label, subjects=subjects)
 
 
-def collect(login, password, quarters, *, executable=None):
+def _collect(login, password, quarters, *, executable=None):
     if not quarters or not all(q in (1, 2, 3, 4) for q in quarters):
         raise JournalError('QUARTERS должен содержать номера четвертей от 1 до 4.')
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, executable_path=executable)
         page = browser.new_page(viewport={'width': 1800, 'height': 1050}, locale='ru-RU')
         page.set_default_timeout(12000)
-        page.goto(LOGIN, wait_until='domcontentloaded', timeout=45000)
-        page.locator('#inputLogin').wait_for()
+        response = page.goto(LOGIN, wait_until='domcontentloaded', timeout=45000)
+        if response and response.status >= 400:
+            raise JournalError(f'Страница входа eSchool вернула HTTP {response.status}.')
+        page.locator('#inputLogin').wait_for(timeout=25000)
         url = urlsplit(page.url)
         if (url.scheme, url.netloc, url.path) != ('https','app.eschool.center','/Login'):
             raise JournalError('Страница входа eSchool изменилась.')
@@ -170,7 +190,8 @@ def collect(login, password, quarters, *, executable=None):
             page.wait_for_url('https://app.eschool.center/Private/**', timeout=35000)
         except Exception:
             raise JournalError('Вход не подтверждён. Проверь секреты и способ входа eSchool.') from None
-        page.wait_for_timeout(1000)
+        print('Вход подтверждён.', flush=True)
+        page.wait_for_timeout(1400)
         dismiss_notice(page)
         if '/Private/studentMarks' not in page.url:
             page.get_by_role('link', name='Оценки за период', exact=True).first.click()
@@ -179,3 +200,18 @@ def collect(login, password, quarters, *, executable=None):
         periods = [read_period(page, f'{q} четверть') for q in sorted(set(quarters))]
         browser.close()
     return dict(periods=periods, updated=datetime.now(timezone.utc).isoformat())
+
+def collect(login, password, quarters, *, executable=None):
+    """Report only fixed operation names and local line numbers in public CI."""
+    try:
+        return _collect(login, password, quarters, executable=executable)
+    except JournalError:
+        raise
+    except Exception as exc:
+        frames = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__]
+        location = ', '.join(f'{f.name}:{f.lineno}' for f in frames)
+        cause = next((name for name in ('ERR_CONNECTION_RESET', 'ERR_CERT_AUTHORITY_INVALID',
+            'ERR_TIMED_OUT', 'ERR_NAME_NOT_RESOLVED', 'ERR_CONNECTION_CLOSED',
+            'ERR_CONNECTION_REFUSED', 'ERR_CERT_DATE_INVALID', 'intercepts pointer events',
+            'strict mode violation', 'not visible', 'Timeout') if name in str(exc)), 'unknown')
+        raise JournalError(f'STEPFAIL {location} {type(exc).__name__} {cause}') from None
