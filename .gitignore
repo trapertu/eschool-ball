@@ -1,0 +1,13 @@
+_site/
+*.enc
+*.log
+.env*
+*.zip
+.venv/
+__pycache__/
+*.pyc
+playwright-report/
+test-results/
+*.pem
+*.key
+*storageState*.json
