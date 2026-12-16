@@ -1,6 +1,11 @@
 name: Ball
 on:
   workflow_dispatch:
+    inputs:
+      test_direct:
+        description: 'Проверить API без прокси и без публикации'
+        type: boolean
+        default: false
   schedule:
     - cron: '17 10,15 * * 1-6'
 permissions:
@@ -29,16 +34,18 @@ jobs:
           node --test tests/math.mjs
       - name: Build and encrypt
         env:
-          ESCHOOL_PROXY: ${{ secrets.ESCHOOL_PROXY }}
+          ESCHOOL_PROXY: ${{ !inputs.test_direct && secrets.ESCHOOL_PROXY || '' }}
           ESCHOOL_LOGIN: ${{ secrets.ESCHOOL_LOGIN }}
           ESCHOOL_PASSWORD: ${{ secrets.ESCHOOL_PASSWORD }}
           GRADES_KEY: ${{ secrets.GRADES_KEY }}
           QUARTERS: ${{ vars.QUARTERS }}
         run: python build.py
       - uses: actions/upload-pages-artifact@v4
+        if: ${{ !inputs.test_direct }}
         with:
           path: _site
   deploy:
+    if: ${{ !inputs.test_direct }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -62,7 +69,7 @@ jobs:
         run: python3 telegram_bot.py
 
   telegram-on-sync-failure:
-    if: failure() && needs.build.result == 'failure' && github.event_name == 'workflow_dispatch'
+    if: failure() && needs.build.result == 'failure' && github.event_name == 'workflow_dispatch' && !inputs.test_direct
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 3
