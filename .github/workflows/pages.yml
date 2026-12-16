@@ -6,6 +6,10 @@ on:
         description: 'Проверить API без прокси и без публикации'
         type: boolean
         default: false
+      use_proxy:
+        description: 'Подключить прокси только для этого запуска eSchool'
+        type: boolean
+        default: false
       pair_sha256:
         description: 'Только при первой привязке Telegram — SHA-256 одноразового кода. Обычно оставь пустым.'
         type: string
@@ -40,7 +44,7 @@ jobs:
           node --test tests/math.mjs
       - name: Build and encrypt
         env:
-          ESCHOOL_PROXY: ${{ !inputs.test_direct && secrets.ESCHOOL_PROXY || '' }}
+          ESCHOOL_PROXY: ${{ inputs.use_proxy && !inputs.test_direct && secrets.ESCHOOL_PROXY || '' }}
           ESCHOOL_LOGIN: ${{ secrets.ESCHOOL_LOGIN }}
           ESCHOOL_PASSWORD: ${{ secrets.ESCHOOL_PASSWORD }}
           GRADES_KEY: ${{ secrets.GRADES_KEY }}
