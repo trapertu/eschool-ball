@@ -176,10 +176,20 @@ def _collect(login, password, quarters, *, executable=None):
         browser = pw.chromium.launch(headless=True, executable_path=executable)
         page = browser.new_page(viewport={'width': 1800, 'height': 1050}, locale='ru-RU')
         page.set_default_timeout(12000)
-        response = page.goto(LOGIN, wait_until='domcontentloaded', timeout=45000)
+        # Retry an idempotent navigation only. Never resend credentials.
+        for attempt in range(2):
+            try:
+                response = page.goto(LOGIN, wait_until='commit', timeout=32000)
+                break
+            except Exception:
+                if attempt:
+                    raise
+                print('Страница входа не ответила. Повторяю загрузку без учётных данных.',flush=True)
+                page.wait_for_timeout(3000)
         if response and response.status >= 400:
             raise JournalError(f'Страница входа eSchool вернула HTTP {response.status}.')
-        page.locator('#inputLogin').wait_for(timeout=25000)
+        print('Страница входа ответила.', flush=True)
+        page.locator('#inputLogin').wait_for(timeout=40000)
         url = urlsplit(page.url)
         if (url.scheme, url.netloc, url.path) != ('https','app.eschool.center','/Login'):
             raise JournalError('Страница входа eSchool изменилась.')
