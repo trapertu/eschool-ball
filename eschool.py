@@ -176,6 +176,16 @@ def _collect(login, password, quarters, *, executable=None):
         browser = pw.chromium.launch(headless=True, executable_path=executable)
         page = browser.new_page(viewport={'width': 1800, 'height': 1050}, locale='ru-RU')
         page.set_default_timeout(12000)
+        def resource_failed(req):
+            if req.resource_type in ('script','document','stylesheet'):
+                message = req.failure or ''
+                code = next((x for x in ('ERR_CONNECTION_RESET','ERR_TIMED_OUT','ERR_CONNECTION_CLOSED','ERR_FAILED','ERR_NAME_NOT_RESOLVED','ERR_ABORTED') if x in message),'other')
+                print('PHASE asset unavailable', req.resource_type, code, flush=True)
+        page.on('requestfailed',resource_failed)
+        def http_error(res):
+            if res.request.resource_type in ('script','document','stylesheet') and res.status>=400:
+                print('PHASE HTTP',res.request.resource_type,res.status,flush=True)
+        page.on('response',http_error)
         # Retry an idempotent navigation only. Never resend credentials.
         for attempt in range(2):
             try:
@@ -189,12 +199,30 @@ def _collect(login, password, quarters, *, executable=None):
         if response and response.status >= 400:
             raise JournalError(f'Страница входа eSchool вернула HTTP {response.status}.')
         print('Страница входа ответила.', flush=True)
-        page.locator('#inputLogin').wait_for(timeout=40000)
+        # Some deployments render the form only after the client has initialized.
+        user = page.locator('input#inputLogin, input[name="username"], input[autocomplete="username"]').filter(visible=True).first
+        secret = page.locator('input#inputPassword, input[name="inputPassword"], input[type="password"]').filter(visible=True).first
+        try:
+            user.wait_for(timeout=45000)
+            secret.wait_for(timeout=12000)
+        except Exception:
+            state = page.evaluate("""() => {
+              const t=document.body?.innerText || '';
+              if (/captcha|капч|не робот|проверка браузера|проверяем ваш браузер|checking your browser|challenge|verify you are human/i.test(t)) return 'verification';
+              if (/blocked|заблокирован|access denied|доступ ограничен|запрещен|доступ запрещён/i.test(t)) return 'denied';
+              if (/технически[ех] работ|maintenance/i.test(t)) return 'maintenance';
+              if (document.querySelector('input')) return 'other form';
+              if (document.querySelector('iframe')) return 'external frame';
+              if (t.trim().length===0) return 'blank page';
+              if (/eschool|Электронная школа/i.test(t)) return 'school landing page';
+              return 'unrecognized page'
+            }""")
+            raise JournalError(f'STEPFAIL login form: {state}, document {page.evaluate("document.readyState")}') from None
         url = urlsplit(page.url)
-        if (url.scheme, url.netloc, url.path) != ('https','app.eschool.center','/Login'):
+        if (url.scheme, url.netloc, url.path.lower().rstrip('/')) != ('https','app.eschool.center','/login'):
             raise JournalError('Страница входа eSchool изменилась.')
-        page.locator('#inputLogin').fill(login)
-        page.locator('#inputPassword').fill(password)
+        user.fill(login)
+        secret.fill(password)
         page.locator('#btn-login').click()
         try:
             page.wait_for_url('https://app.eschool.center/Private/**', timeout=35000)
