@@ -116,52 +116,134 @@ function load(d){
   $('period').replaceChildren(...d.periods.map((p,i)=>new Option(p.label,i)));
   const idx=d.periods.findIndex(p=>p.label===was);
   $('period').value=String(idx>=0?idx:d.demo?1:d.periods.length-1);
-  $('stamp').textContent=d.demo?'Пример · вымышленные оценки':'eSchool · '+new Date(d.updated).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+  $('stamp').textContent=d.demo?'Пример · вымышленные оценки':'eSchool · '+stamp(d);
   $('status').textContent=d.demo?'Демо':'eSchool';
   $('reload').hidden=!!d.demo;
   $('loading').hidden=true;$('board').hidden=false;
   change();
 }
+const vaultName='ball-key:'+new URL('.',location.href).pathname;
+let remembered=false;
+// Store the non-exportable Web Crypto key, never the entered text.
+function vault(op,k){
+  return new Promise((resolve,reject)=>{
+    const req=indexedDB.open(vaultName,1);
+    req.onupgradeneeded=()=>req.result.createObjectStore('keys');
+    req.onerror=req.onblocked=()=>reject(Error('Storage unavailable'));
+    req.onsuccess=()=>{
+      const db=req.result;
+      try{
+        const tx=db.transaction('keys',op==='read'?'readonly':'readwrite');
+        const keys=tx.objectStore('keys');
+        const r=op==='read'?keys.get('journal'):op==='save'?keys.put(k,'journal'):keys.delete('journal');
+        tx.oncomplete=()=>resolve(r.result);
+        tx.onabort=tx.onerror=()=>reject(Error('Storage error'));
+      }catch(err){reject(err)}
+      finally{db.close()}
+    };
+  });
+}
 function lock(){
   key=null;data=null;period=null;sub=null;drafts.clear();added=[];
-  $('board').hidden=true;
+  $('board').hidden=true;$('query').value='';$('weight').value='';
   for(const id of ['period','list','title','history','added','stamp','now','next','delta','qty','tip','diffNote'])$(id)?.replaceChildren();
   promptKey();
 }
-function promptKey(){
+function promptKey(note=''){
   const input=make('input','');input.type='password';input.autocomplete='off';input.placeholder='Ключ из GRADES_KEY';input.setAttribute('aria-label','Ключ оценок');
-  const err=make('p','');err.setAttribute('role','alert');
+  const box=make('input','');box.type='checkbox';
+  const label=make('label','','remember');
+  label.append(box,'Запомнить на этом устройстве');
+  const err=make('p',note);err.setAttribute('role','alert');
   const enter=action('Открыть оценки',async()=>{
+    enter.disabled=true;
+    let k,d;
     try{
-      const k=await keyFrom(input.value.trim());
-      const d=await unlock(encrypted,k);
-      input.value='';key=k;load(d);dlg.close();
-    }catch{err.textContent='Не удалось открыть оценки. Проверь ключ и обнови страницу.'}
+      k=await keyFrom(input.value.trim());
+      d=await unlock(encrypted,k);
+    }catch{err.textContent='Не удалось открыть оценки. Проверь ключ и обнови страницу.';enter.disabled=false;return}
+    const save=box.checked;
+    input.value='';input.disabled=box.disabled=true;
+    let warning='';
+    if(save){
+      try{
+        await vault('save',k);
+        const stored=await vault('read');
+        await unlock(encrypted,stored);
+        remembered=true;
+      }catch{
+        await vault('delete').catch(()=>{});
+        warning='Хранилище недоступно. Оценки открыты на этот раз. При следующем входе снова понадобится ключ.';
+      }
+    }
+    key=k;load(d);dlg.close();
+    if(warning)modal('Ключ не сохранился',warning);
   },'primary');
   input.onkeydown=e=>{if(e.key==='Enter')enter.click()};
-  $('loading').hidden=false;$('loading').replaceChildren(action('Ввести ключ',promptKey));
-  modal('Мои оценки','Введи ключ из 64 символов. Он остаётся в памяти этой вкладки. Это не пароль eSchool.',input,err,enter,action('Посмотреть демо',()=>{dlg.close();load(demo)},'primary'));
+  $('loading').hidden=false;$('loading').replaceChildren(action('Ввести ключ',()=>promptKey()));
+  modal('Мои оценки','Введи ключ из 64 символов. Пароль eSchool сюда вводить не нужно.',input,label,
+    make('p','На личном устройстве можно включить автовход. Тогда любой, кто откроет здесь приложение, увидит оценки.','privacy'),
+    err,enter,action('Посмотреть демо',()=>{dlg.close();load(demo)},'primary'));
+}
+const stamp=d=>new Date(d.updated).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+' МСК';
+function showSync(title){
+  const button=make('a','Открыть GitHub Actions','primary');
+  button.href='https://github.com/trapertu/eschool-ball/actions/workflows/pages.yml';
+  button.target='_blank';button.rel='noopener noreferrer';
+  const forget=action(remembered?'Забыть ключ и выйти':'Закрыть доступ на устройстве',async()=>{
+    if(remembered){
+      try{await vault('delete');remembered=false}
+      catch{modal('Не удалось забыть ключ','Очисти данные сайта на этом устройстве, чтобы отключить автовход.');return}
+    }
+    dlg.close();lock();
+  },'primary');
+  modal(title,'Последняя синхронизация с eSchool — '+stamp(data)+'.',
+    'Проверяем журнал примерно каждые 30 минут с 8 до 20 по Москве, пн–сб. Если данные устарели, выбери Run workflow в GitHub и подтверди запуск на main. После завершения нажми «Обновить».',
+    button,forget);
 }
 $('status').onclick=()=>{
   if(encrypted&&data?.demo)return promptKey();
   if(!data||data.demo)modal('Деморежим','Все оценки здесь вымышленные. Выбери предмет и четверть, задай вес и нажми на одну или несколько оценок. Удалять их можно по отдельности.','Свой дневник подключают при настройке бота через GitHub Actions.');
-  else modal('Данные eSchool','Обновлено '+new Date(data.updated).toLocaleString('ru-RU')+'. Кнопка обновления проверяет последний опубликованный снимок. Новый снимок создаётся в GitHub Actions.',action('Закрыть доступ на устройстве',()=>{dlg.close();lock()},'primary'));
+  else showSync('Данные eSchool');
 };
 async function readFile(){
   const r=await fetch('./journal.enc?t='+Date.now(),{cache:'no-store',credentials:'omit'});
   if(!r.ok)throw Error('no data');
   return (await r.text()).trim();
 }
-$('reload').onclick=async()=>{
-  $('reload').disabled=true;
+let busy=false,lastCheck=0;
+async function refresh(manual=false){
+  if(!key||!data||data.demo||busy||(!manual&&(document.hidden||dlg.open||Date.now()-lastCheck<30000)))return;
+  const activeKey=key;
+  busy=true;lastCheck=Date.now();$('reload').disabled=true;
   try{
-    const next=await readFile(),d=await unlock(next,key);
-    if(next===encrypted){modal('Оценки актуальны','Более свежей выгрузки пока нет.');return}
-    if([...drafts.values()].some(a=>a.length)&&!confirm('Загрузить новые данные и сбросить прогнозы?'))return;
+    const next=await readFile(),d=await unlock(next,activeKey);
+    if(activeKey!==key||!data||data.demo)return;
+    if(next===encrypted||Date.parse(d.updated)<=Date.parse(data.updated)){
+      if(manual)showSync('Свежей выгрузки пока нет');
+      return;
+    }
+    if([...drafts.values()].some(a=>a.length)&&(!manual||!confirm('Загрузить новые данные и сбросить прогнозы?')))return;
+    if(!manual&&dlg.open)return;
     encrypted=next;load(d);
-  }catch{modal('Не получилось обновить','Проверь подключение. Если менялся ключ, открой приложение заново.')}
-  finally{$('reload').disabled=false}
-};
+  }catch{if(manual&&key===activeKey)modal('Не получилось обновить','Проверь подключение. Если менялся ключ, открой приложение заново.')}
+  finally{busy=false;$('reload').disabled=false}
+}
+$('reload').onclick=()=>refresh(true);
 if(document.documentElement.dataset.journal==='live'){
-  readFile().then(s=>{encrypted=s;promptKey()}).catch(()=>{$('loading').replaceChildren(action('Повторить загрузку',()=>location.reload()));modal('Нет данных','Проверь интернет и последнюю сборку Actions.')});
+  readFile().then(async s=>{
+    encrypted=s;lastCheck=Date.now();
+    const saved=await vault('read').catch(()=>null);
+    if(!saved)return promptKey();
+    try{
+      const d=await unlock(encrypted,saved);
+      key=saved;remembered=true;load(d);
+    }catch{
+      await vault('delete').catch(()=>{});
+      promptKey('Сохранённый ключ не подошёл. Введи актуальный ключ.');
+    }
+  }).catch(()=>{$('loading').replaceChildren(action('Повторить загрузку',()=>location.reload()));modal('Нет данных','Проверь интернет и последнюю сборку Actions.')});
+  document.addEventListener('visibilitychange',()=>refresh());
+  window.addEventListener('pageshow',()=>refresh());
+  setInterval(()=>refresh(),120000);
 }else load(demo);
