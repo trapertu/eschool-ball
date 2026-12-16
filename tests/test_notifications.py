@@ -89,6 +89,7 @@ class NotificationTests(unittest.TestCase):
             with self.assertRaises(InvalidTag):
                 decode(payload, k, ctx)
 
+    @patch('builtins.print',new=lambda *a, **k: None)
     @patch('notifications.api')
     def test_delivery_check(self, api):
         api.return_value = []
