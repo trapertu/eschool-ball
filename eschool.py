@@ -184,7 +184,7 @@ def read_period(q, units, lessons):
         name = unit.get('unitName')
         if not unit.get('unitId') or not isinstance(name, str) or not name.strip():
             raise JournalError('Не удалось распознать предмет eSchool.')
-        subject = dict(name=name.strip(), marks=[])
+        subject = dict(name=name.strip(), unit=str(unit['unitId']), marks=[])
         average = number(unit.get('overMark', unit.get('average')))
         if average is not None and 1 <= average <= 5:
             subject['reported'] = average
@@ -204,15 +204,18 @@ def read_period(q, units, lessons):
             name = lesson.get('subject')
             if not key or not isinstance(name, str) or not name.strip():
                 raise JournalError('Не удалось сопоставить оценку с предметом.')
-            subjects[key] = dict(name=name.strip(), marks=[])
+            subjects[key] = dict(name=name.strip(), unit=key, marks=[])
         try:
             dt = date_time(lesson.get('startDt') or mark.get('markDt') or mark.get('markDate'))
         except (ValueError, OSError, OverflowError):
             raise JournalError('Не распознана дата урока eSchool.') from None
         kind = str(part.get('lptName') or 'Работа')[:80]
+        # Keep work identity independent of edits to the score or coefficient.
+        part_id = part.get('lesPartId') or part.get('partId')
+        work = json.dumps([lesson.get('lessonId') or dt.isoformat(), part_id or kind])
         for value in values:
             subjects[key]['marks'].append((dt, dict(date=dt.strftime('%d.%m'), kind=kind,
-                                                   value=value, weight=weight)))
+                                                   value=value, weight=weight, work=work)))
 
     for lesson in rows(lessons, 'уроки'):
         if 'markVal' in lesson and 'part' not in lesson:
@@ -247,11 +250,14 @@ def sync(client, login, password, quarters, now):
         params = dict(userId=uid, eiId=quarter_id(schedule, q))
         units = request(client, 'student/getDiaryUnits/', **params)
         lessons = request(client, 'student/getDiaryPeriod_', **params)
-        periods.append(read_period(q, units, lessons))
+        period = read_period(q, units, lessons)
+        period['term'] = params['eiId']
+        periods.append(period)
         print('Данные за четверть проверены.', flush=True)
     if not any(s['marks'] for p in periods for s in p['subjects']):
         raise JournalError('Нет распознанных оценок. Предыдущая выгрузка сохранена.')
-    return dict(periods=periods, updated=now.astimezone(timezone.utc).isoformat())
+    return dict(periods=periods, updated=now.astimezone(timezone.utc).isoformat(),
+                source=hashlib.sha256(('ball-student:' + uid).encode()).hexdigest())
 
 
 def collect(login, password, quarters):
