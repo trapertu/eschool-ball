@@ -88,3 +88,20 @@ class NotificationTests(unittest.TestCase):
         for k, ctx in [(b'b'*32, CONTEXT), (key, b'ball-v1')]:
             with self.assertRaises(InvalidTag):
                 decode(payload, k, ctx)
+
+    @patch('notifications.api')
+    def test_delivery_check(self, api):
+        api.return_value = []
+        data = journal(mark())
+        state = dict(source='student', journal=data, enabled=True, owner=101)
+        process(state.copy(), data, APP, test=True)
+        self.assertEqual(api.call_args.kwargs['chat_id'], 101)
+        self.assertIn('Проверка прошла', api.call_args.kwargs['text'])
+        api.reset_mock()
+        process(state.copy(), journal(mark(),mark()), APP, test=True)
+        self.assertEqual(api.call_count, 2)
+        self.assertIn('Новые оценки', api.call_args.kwargs['text'])
+        for muted in [{}, dict(state, enabled=False)]:
+            api.reset_mock()
+            process(muted, data, APP, test=True)
+            self.assertEqual(api.call_count, 1)

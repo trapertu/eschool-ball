@@ -133,3 +133,28 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(proxy_url('example.org:8080:user:p@ss'), 'http://user:p%40ss@example.org:8080')
         with self.assertRaises(JournalError):
             proxy_url('bad')
+
+    @patch('eschool.time.sleep')
+    def test_retry_reads_without_relogin(self, sleep):
+        original = self.respond
+        responses = [httpx.ReadTimeout("private"), httpx.Response(502)]
+        def unstable(req):
+            if req.url.path.endswith('/state') and responses:
+                item = responses.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+            return original(req)
+        self.respond = unstable
+        self.run_sync()
+        self.assertEqual(self.calls.count('login'), 1)
+        self.assertEqual(sleep.call_count, 2)
+
+    @patch('eschool.time.sleep')
+    def test_login_read_timeout_not_replayed(self, sleep):
+        self.respond = unittest.mock.Mock(side_effect=httpx.ReadTimeout('private'))
+        with self.assertRaises(JournalError) as e:
+            self.run_sync()
+        self.assertNotIn('private', str(e.exception))
+        self.assertEqual(self.respond.call_count, 1)
+        sleep.assert_not_called()
