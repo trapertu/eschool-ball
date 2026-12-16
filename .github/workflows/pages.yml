@@ -10,14 +10,20 @@ on:
         description: 'Подключить прокси только для этого запуска eSchool'
         type: boolean
         default: false
+      notify_test:
+        description: 'Проверить Telegram в привязанном чате, если новых оценок нет'
+        type: boolean
+        default: false
       pair_sha256:
         description: 'Только при первой привязке Telegram — SHA-256 одноразового кода. Обычно оставь пустым.'
         type: string
         required: false
   schedule:
-    # UTC, Monday–Saturday, 08:00 through 20:00 Moscow time.
-    - cron: '0,30 5-16 * * 1-6'
-    - cron: '0 17 * * 1-6'
+    # Avoid the busiest minutes on the hour. Use local school time.
+    - cron: '26,56 8-19 * * 1-6'
+      timezone: Europe/Moscow
+    - cron: '3 8 * * 1-6'
+      timezone: Europe/Moscow
 permissions:
   contents: read
 concurrency:
@@ -99,6 +105,7 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           GRADES_KEY: ${{ secrets.GRADES_KEY }}
           PAIR_SHA256: ${{ inputs.pair_sha256 }}
+          NOTIFY_TEST: ${{ inputs.notify_test }}
           UPDATE_MENU: ${{ github.event_name == 'workflow_dispatch' }}
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
         run: python notifications.py
