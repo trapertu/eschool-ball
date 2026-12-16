@@ -1,5 +1,8 @@
 name: Ball
 on:
+  push:
+    branches: [main]
+    paths: ['web/**', 'tests/remember.py', '.github/workflows/pages.yml']
   workflow_dispatch:
     inputs:
       test_direct:
@@ -24,18 +27,18 @@ on:
         required: false
   schedule:
     # Avoid the busiest minutes on the hour. Use local school time.
-    - cron: '26,56 8-19 * * 1-6'
+    - cron: '7,37 8-19 * * 1-6'
       timezone: Europe/Moscow
-    - cron: '3 8 * * 1-6'
+    - cron: '59 19 * * 1-6'
       timezone: Europe/Moscow
 permissions:
   contents: read
 concurrency:
-  group: ball-pages
+  group: ${{ github.event_name == 'push' && 'ball-interface-tests' || 'ball-pages' }}
   cancel-in-progress: false
 jobs:
   build:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.event_name != 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     steps:
@@ -157,7 +160,7 @@ jobs:
           python3 telegram_bot.py
 
   check-app:
-    if: github.event_name == 'workflow_dispatch' && !inputs.test_direct
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.test_direct)
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     permissions:
