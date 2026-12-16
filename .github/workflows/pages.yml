@@ -73,6 +73,7 @@ jobs:
         if: ${{ !inputs.ui_only || inputs.test_direct }}
         env:
           ESCHOOL_PROXY: ${{ inputs.use_proxy && !inputs.test_direct && secrets.ESCHOOL_PROXY || '' }}
+          ESCHOOL_BACKUP: ${{ !inputs.use_proxy && !inputs.test_direct && secrets.ESCHOOL_PROXY || '' }}
           ESCHOOL_LOGIN: ${{ secrets.ESCHOOL_LOGIN }}
           ESCHOOL_PASSWORD: ${{ secrets.ESCHOOL_PASSWORD }}
           GRADES_KEY: ${{ secrets.GRADES_KEY }}
