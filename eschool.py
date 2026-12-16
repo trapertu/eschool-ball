@@ -77,20 +77,18 @@ TABLE = r"""() => {
 
 def dismiss_notice(page):
     # The optional duplicate-email notice must not change any profile settings.
-    # Ignore the hidden help pane, which also has a Close button.
-    warning = page.get_by_text(re.compile("зарегистрированы другие аккаунты|Количество аккаунтов, привязанных", re.I))
-    if not warning.filter(visible=True).count():
-        return
+    # The message is split across several inline elements, including the email address.
     buttons = page.get_by_role('button', name=re.compile('Закрыть')).filter(visible=True)
     for button in reversed(buttons.all()):
         if button.evaluate("""e=>{
             let r=e.getBoundingClientRect();
             const top=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
-            return top && e.contains(top);
+            return (top && e.contains(top)) || e.closest('.modal.in,.modal.show,[role=dialog]')!==null;
         }"""):
             button.click(timeout=6500)
-            warning.first.wait_for(state='hidden',timeout=6500)
-            break
+            page.wait_for_timeout(450)
+            return True
+    return False
 
 
 def select_period(page, label):
@@ -239,11 +237,20 @@ def _collect(login, password, quarters, *, executable=None):
         except Exception:
             raise JournalError('Вход не подтверждён. Проверь секреты и способ входа eSchool.') from None
         print('Вход подтверждён.', flush=True)
-        page.wait_for_timeout(1400)
-        dismiss_notice(page)
+        page.wait_for_timeout(2000)
+        if dismiss_notice(page):
+            print('Уведомление закрыто.',flush=True)
         if '/Private/studentMarks' not in page.url:
-            page.get_by_role('link', name='Оценки за период', exact=True).first.click()
+            link = page.get_by_role('link', name='Оценки за период', exact=True).first
+            link.wait_for(timeout=20000)
+            # Use the journal's own same-origin link for the read-only grade view.
+            dest = link.evaluate("a=>a.href")
+            route=urlsplit(dest)
+            if (route.scheme,route.netloc,route.path) != ('https','app.eschool.center','/Private/studentMarks'):
+                raise JournalError('Адрес журнала изменился.')
+            page.goto(dest, wait_until='domcontentloaded', timeout=45000)
         page.get_by_role('button', name=PERIOD).first.wait_for(timeout=25000)
+        page.wait_for_timeout(1200)
         dismiss_notice(page)
         periods = [read_period(page, f'{q} четверть') for q in sorted(set(quarters))]
         browser.close()
