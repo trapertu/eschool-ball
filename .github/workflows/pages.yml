@@ -10,6 +10,10 @@ on:
         description: 'Подключить прокси только для этого запуска eSchool'
         type: boolean
         default: false
+      ui_only:
+        description: 'Обновить только интерфейс с последними опубликованными оценками'
+        type: boolean
+        default: false
       notify_test:
         description: 'Проверить Telegram в привязанном чате, если новых оценок нет'
         type: boolean
@@ -48,7 +52,25 @@ jobs:
       - run: |
           python -m unittest discover -s tests
           node --test tests/math.mjs
+      - name: Deploy interface with the existing authenticated snapshot
+        if: inputs.ui_only && !inputs.test_direct
+        env:
+          GRADES_KEY: ${{ secrets.GRADES_KEY }}
+        run: |
+          curl -fsS --max-time 30 --retry 2 -o previous.enc "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/journal.enc?run=${{ github.run_id }}"
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from notifications import decode
+          from build import publish
+          payload = Path('previous.enc').read_bytes()
+          data = decode(payload, bytes.fromhex(os.environ['GRADES_KEY']), b'ball-v1')
+          if not data.get('periods') or not data.get('updated'):
+              raise SystemExit('Нет сохранённого журнала.')
+          publish(Path('_site'), payload)
+          PYTHON
       - name: Build and encrypt
+        if: ${{ !inputs.ui_only || inputs.test_direct }}
         env:
           ESCHOOL_PROXY: ${{ inputs.use_proxy && !inputs.test_direct && secrets.ESCHOOL_PROXY || '' }}
           ESCHOOL_LOGIN: ${{ secrets.ESCHOOL_LOGIN }}
@@ -101,6 +123,7 @@ jobs:
           key: ball-notify-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ball-notify-v1-
       - name: Check private Telegram notifications
+        if: ${{ !inputs.ui_only }}
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           GRADES_KEY: ${{ secrets.GRADES_KEY }}
@@ -110,7 +133,7 @@ jobs:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
         run: python notifications.py
       - uses: actions/cache/save@v6
-        if: success() && hashFiles('ball-notify.enc') != ''
+        if: success() && !inputs.ui_only && hashFiles('ball-notify.enc') != ''
         with:
           path: ball-notify.enc
           key: ball-notify-v1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -131,3 +154,21 @@ jobs:
         run: |
           curl -fsS --max-time 25 -o /dev/null "$PAGE_URL"
           python3 telegram_bot.py
+
+  check-app:
+    if: github.event_name == 'workflow_dispatch' && !inputs.test_direct
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test local unlock and refresh with synthetic data only
+        run: |
+          pip install -r requirements.txt playwright==1.58.0
+          python tests/remember.py
