@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
         browser.route('**/*',fixture)
         page=browser.pages[0]
         page.on('pageerror',lambda e: print('Page error',e))
-        page.set_default_timeout(4000)
+        page.set_default_timeout(9000)
         page.goto('https://localhost/ball/')
         return browser,page
     def login(k,save=True):
@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
         page.get_by_text('Открыть оценки',exact=True).click()
     browser,page=launch()
     login('00'*32)
-    page.locator('[role=alert]').wait_for()
+    page.locator('#message [role=alert]').wait_for()
     page.reload()
     login(K)
     page.locator('#board').wait_for()

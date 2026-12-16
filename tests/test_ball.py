@@ -2,6 +2,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import httpx
+import os
+import eschool
 import json
 import hashlib
 from datetime import datetime
@@ -158,3 +160,17 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn('private', str(e.exception))
         self.assertEqual(self.respond.call_count, 1)
         sleep.assert_not_called()
+
+    @patch('eschool.collect_once')
+    def test_backup_for_network_failure_only(self, once):
+        env = {'ESCHOOL_BACKUP': 'http://example.org:8080', 'ESCHOOL_PROXY': ''}
+        with patch.dict(os.environ, env):
+            once.side_effect = [eschool.ConnectionFailure('network'), 'ok']
+            self.assertEqual(eschool.collect('s', 'p', [2]), 'ok')
+            self.assertEqual([x.args[-1] for x in once.call_args_list],[None, env['ESCHOOL_BACKUP']])
+        once.reset_mock()
+        with patch.dict(os.environ, env):
+            once.side_effect = JournalError('denied')
+            with self.assertRaises(JournalError):
+                eschool.collect('s','p',[2])
+            self.assertEqual(once.call_count, 1)
