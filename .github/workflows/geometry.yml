@@ -1,0 +1,95 @@
+name: Geometry export
+on:
+  push:
+    branches: ['study/geometry-export-20261216']
+    paths: ['.github/workflows/geometry.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    if: github.repository == 'trapertu/eschool-ball' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install httpx==0.28.1 cryptography==46.0.5
+      - name: Read and encrypt selected lessons
+        env:
+          ESCHOOL_LOGIN: ${{ secrets.ESCHOOL_LOGIN }}
+          ESCHOOL_PASSWORD: ${{ secrets.ESCHOOL_PASSWORD }}
+          ESCHOOL_BACKUP: ${{ secrets.ESCHOOL_PROXY }}
+        run: |
+          python - <<'PY'
+          import os, re, json, base64, zlib, html
+          from pathlib import Path
+          from cryptography.hazmat.primitives import serialization as ser, hashes
+          from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+          from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          import eschool as e
+          
+          def extract(q, units, lessons):
+              ids = {str(u['unitId']) for u in e.rows(units,'units') if u.get('unitId')
+                     and 'геометр' in str(u.get('unitName')).lower()}
+              days = []
+              schema = set()
+              def scan(obj, prefix=''):
+                  if isinstance(obj, list):
+                      for row in obj:
+                          yield from scan(row, prefix)
+                  elif isinstance(obj, dict):
+                      for key, val in obj.items():
+                          if not re.fullmatch('[a-zA-Z0-9_]{1,60}',key): continue
+                          path = prefix + '.' + key
+                          schema.add(path)
+                          if re.search('user|teacher|student|person|contact|email|phone|pass|token|key|auth|secret|url|link|mark|grade|score|photo|avatar|author|comment|attach|file|(^|_)id$', key, re.I): continue
+                          if isinstance(val,(list,dict)):
+                              yield from scan(val,path)
+                          elif isinstance(val,str) and re.search('topic|theme|subjectmatter|homework|task|description|content|text|title|lptname|lessonname|^hw$|^dz$|^workname$',key,re.I):
+                              text = html.unescape(re.sub('<[^>]+>', ' ', val))
+                              text = ' '.join(re.sub(r'https?://\S+', '', text).split())
+                              if text: yield text[:24000]
+              for lesson in e.rows(lessons,'lessons'):
+                  if str(lesson.get('unitId')) not in ids and 'геометр' not in str(lesson.get('subject','')).lower(): continue
+                  dt = lesson.get('startDt') or lesson.get('lessonDate') or lesson.get('markDt')
+                  if not dt: continue
+                  date = e.date_time(dt).date().isoformat()
+                  if '2026-09-01' <= date <= '2026-12-16':
+                      days.append([date, list(dict.fromkeys(scan(lesson)))])
+              return dict(quarter=q,days=days,fields=sorted(schema),subjects=[dict(marks=bool(days))])
+          
+          def seal(data):
+              recipient = ser.load_der_public_key(base64.b64decode('MCowBQYDK2VuAyEAwN9q/WEDjXCsxkhC90xqAZ3FTYWCkvOULqTOQ528glk='))
+              ephemeral = X25519PrivateKey.generate()
+              key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b'geometry-v1').derive(ephemeral.exchange(recipient))
+              nonce = os.urandom(12)
+              header = ephemeral.public_key().public_bytes(ser.Encoding.Raw,ser.PublicFormat.Raw) + nonce
+              payload = zlib.compress(json.dumps(data, ensure_ascii=False).encode())
+              return header + AESGCM(key).encrypt(nonce, payload, header)
+          
+          def main():
+              e.read_period = extract
+              result = e.collect(os.environ.pop('ESCHOOL_LOGIN'),os.environ.pop('ESCHOOL_PASSWORD'),[1,2])
+              data = [{k: p[k] for k in ('quarter','days','fields')} for p in result['periods']]
+              Path('geometry.enc').write_bytes(seal(data))
+          
+          if __name__ == '__main__':
+              try:
+                  main()
+              except e.JournalError as error:
+                  raise SystemExit(str(error)) from None
+              except Exception:
+                  raise SystemExit('Export unavailable. No diary data printed.') from None
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geometry
+          path: geometry.enc
+          retention-days: 1
+          if-no-files-found: error
+
