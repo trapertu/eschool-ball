@@ -1,0 +1,10 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Ключ оценок</title><link rel="stylesheet" href="./style.css"></head>
+<body><main style="display:block"><article><h2>Ключ оценок</h2><p>Сгенерируй один ключ. Сохрани его в менеджере паролей и в секрете GitHub Actions с именем GRADES_KEY. Он понадобится для открытия оценок. Ключ создаётся на этом устройстве.</p><div id="message"><textarea rows="4" readonly aria-label="Новый ключ" id="key"></textarea></div>
+<button class="primary" id="create">Создать ключ</button><button class="primary" disabled id="copy">Скопировать</button></article></main>
+<script>
+const key=document.getElementById('key'),create=document.getElementById('create'),copy=document.getElementById('copy');
+create.onclick=()=>{key.value=Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');create.disabled=true;copy.disabled=false};
+copy.onclick=async()=>{try{await navigator.clipboard.writeText(key.value);copy.textContent='Скопировано'}catch{key.select();copy.textContent='Скопируй выделенный ключ'}};
+</script></body></html>
