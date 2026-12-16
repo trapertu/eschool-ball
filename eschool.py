@@ -1,270 +1,253 @@
-"""Read the student's own visible eSchool grade table and work cards."""
+"""Read the signed-in student's grades over HTTPS. Never log response bodies."""
+import hashlib
+import json
+import os
 import re
-import traceback
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
-from playwright.sync_api import sync_playwright
+from urllib.parse import quote, urlsplit
+from zoneinfo import ZoneInfo
 
-LOGIN = 'https://app.eschool.center/Login'
-PERIOD = re.compile(r'^[1-4]\s+(?:четверть|полугодие|триместр)$', re.I)
-QUARTER = re.compile(r'^[1-4]\s+четверть$', re.I)
-WEIGHT = re.compile(r'^Весовой\s+к-т$', re.I)
+import httpx
+
+API = 'https://app.eschool.center/ec-server/'
+MSK = ZoneInfo('Europe/Moscow')
 
 
 class JournalError(Exception):
-    """Only non-sensitive fixed error messages are exposed in CI."""
+    """Only fixed messages, step names and status codes may appear in public CI."""
 
 
-def parse_marks(text):
-    text = re.sub(r'\s+', '', text)
+def proxy_url(raw):
+    if not raw:
+        return None
+    try:
+        if '://' not in raw:
+            host, port, user, password = raw.split(':', 3)
+            if not re.fullmatch(r'[\w.-]+', host) or not port.isdecimal():
+                raise ValueError
+            raw = f"http://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}"
+        url = urlsplit(raw)
+        if (url.scheme not in ('http', 'https') or not url.hostname or not url.port
+                or url.path not in ('', '/') or url.query or url.fragment
+                or any(c.isspace() or ord(c) < 32 for c in raw)
+                or (url.username is not None and not (url.username and url.password))):
+            raise ValueError
+        return raw
+    except ValueError:
+        raise JournalError('Проверь формат ESCHOOL_PROXY.') from None
+
+
+def request(client, path, *, form=None, **params):
+    try:
+        if form is not None:
+            response = client.post(path, data=form)
+        else:
+            response = client.get(path, params=params)
+    except httpx.ProxyError:
+        raise JournalError('Не удалось подключиться через ESCHOOL_PROXY.') from None
+    except httpx.TimeoutException:
+        raise JournalError(f'eSchool {path} — истекло время ожидания.') from None
+    except httpx.HTTPError:
+        raise JournalError(f'eSchool {path} — ошибка соединения.') from None
+    status = response.status_code
+    if status == 409 or (path == 'login' and response.content.strip() == b'3'):
+        raise JournalError('eSchool требует подтверждения входа. Автоматический вход остановлен.')
+    if status != 200:
+        raise JournalError(f'eSchool {path} — HTTP {status}.')
+    if path == 'login':
+        if response.content.strip() in (b'1', b'4'):
+            raise JournalError('eSchool отклонил вход. Проверь доступ к аккаунту.')
+        return
+    try:
+        return response.json()
+    except ValueError:
+        raise JournalError(f'eSchool {path} — ожидался JSON.') from None
+
+
+def authenticate(client, login, password):
+    device = dict(cliType='web', cliVer='1.0', deviceName='eschool-ball',
+                  deviceModel='GitHub Actions', cliOs='Linux', cliOsVer='', pushToken='')
+    request(client, 'login', form=dict(username=login, device=json.dumps(device),
+                                      password=hashlib.sha256(password.encode()).hexdigest()))
+    state = request(client, 'state', menu='false')
+    if not isinstance(state, dict) or state.get('authenticated') in (False, 0, 'false'):
+        raise JournalError('eSchool не подтвердил вход.')
+    user = state.get('user') or {}
+    pos = user.get('currentPosition') or {}
+    uid = state.get('userId') or user.get('userId') or user.get('id') or pos.get('userId')
+    if not uid or not str(uid).isdigit():
+        raise JournalError('В профиле eSchool нет ID пользователя.')
+    return str(uid)
+
+
+def rows(data, step):
+    if isinstance(data, dict):
+        data = data.get('result', data.get('items'))
+    if not isinstance(data, list) or not all(isinstance(x, dict) for x in data):
+        raise JournalError(f'Изменился формат ответа eSchool ({step}).')
+    return data
+
+
+def date_time(value):
+    s = str(value).strip()
+    if s.isdigit():
+        stamp = int(s)
+        return datetime.fromtimestamp(stamp / 1000 if stamp >= 10**11 else stamp, MSK)
+    if re.match(r'^\d{1,2}\.\d{1,2}\.\d{4}', s):
+        dt = datetime.strptime(s.split()[0], '%d.%m.%Y')
+    else:
+        dt = datetime.fromisoformat(s)
+    return dt.astimezone(MSK) if dt.tzinfo else dt.replace(tzinfo=MSK)
+
+
+def start_year(item):
+    for key in ('startDate', 'begDate', 'date1', 'begDateStr', 'year1'):
+        value = item.get(key)
+        if not value:
+            continue
+        if re.fullmatch(r'20\d\d', str(value)):
+            return int(value)
+        try:
+            return date_time(value).year
+        except (ValueError, OSError, OverflowError):
+            continue
+    for key in ('name', 'yearName', 'academYearName'):
+        match = re.search(r'(20\d\d)\D+20\d\d', str(item.get(key)))
+        if match:
+            return int(match[1])
+
+
+def current_group(years, classes, now):
+    start = now.year if now.month >= 9 else now.year - 1
+    year_ids = {str(y.get('yearId') or y.get('id')) for y in years
+                if start_year(y) == start and (y.get('yearId') or y.get('id'))}
+    groups = set()
+    for c in classes:
+        matches = (str(c['yearId']) in year_ids if year_ids and c.get('yearId')
+                   else start_year(c) == start)
+        if matches and c.get('groupId'):
+            groups.add(str(c['groupId']))
+    if len(groups) != 1:
+        raise JournalError('Не удалось однозначно определить класс текущего учебного года.')
+    return groups.pop()
+
+
+def quarter_id(periods, q):
+    found = set()
+    def visit(items):
+        for item in rows(items, 'периоды'):
+            label = ' '.join(str(item.get('name', '')).lower().split())
+            if label == f'{q} четверть' and item.get('id'):
+                found.add(str(item['id']))
+            if item.get('items'):
+                visit(item['items'])
+    visit(periods)
+    if len(found) != 1:
+        raise JournalError('Не удалось однозначно определить выбранную четверть.')
+    return found.pop()
+
+
+def parse_marks(value):
+    text = re.sub(r'\s+', '', str(value))
     if not re.search(r'\d', text):
         return []
     if not re.fullmatch(r'[1-5](?:/[1-5])*', text):
-        raise JournalError('Неизвестный формат оценки в таблице.')
+        raise JournalError('Неизвестный формат оценки eSchool.')
     return [int(x) for x in text.split('/')]
 
 
-def parse_card(text, expected):
-    lines = [x.strip() for x in text.splitlines() if x.strip()]
-    idx = next((i for i, line in enumerate(lines) if WEIGHT.fullmatch(line)), None)
-    if idx is None or idx + 1 >= len(lines):
-        raise JournalError('Не найден вес работы.')
-    val = lines[idx + 1].replace(',', '.')
-    if not re.fullmatch(r'\d+(?:\.\d+)?', val) or not 0 < float(val) <= 1000:
-        raise JournalError('eSchool вернул неподдерживаемый коэффициент.')
-    kind = lines[idx-1] if idx and 'Название' in lines[:idx] else 'Работа'
-    if 'Оценки' in lines:
-        seen = []
-        for line in lines[lines.index('Оценки')+1:]:
-            if line.startswith('Информация об уроке'):
-                break
-            match = re.match(r'^([1-5])(?:\s*\(|$)', line)
-            if match:
-                seen.append(int(match[1]))
-        if seen and sorted(seen) != sorted(expected):
-            raise JournalError('Оценки карточки и таблицы не совпали.')
-    return kind[:80], float(val)
+def number(value):
+    s = str(value).strip().replace(',', '.')
+    if re.fullmatch(r'\d+(?:\.\d+)?', s):
+        return float(s)
 
 
-# Extract only the subject, summary, visible marks and dates, never teacher names.
-TABLE = r"""() => {
- const tables=[...document.querySelectorAll('table')].filter(t=>
-    t.rows.length>1 && t.offsetWidth && t.rows[0].innerText.includes('Учебный предмет'));
- const table=tables.sort((a,b)=>b.rows[0].cells.length-a.rows[0].cells.length)[0];
- if(!table)return [];
- const header=table.rows[0];
- const all=[...document.querySelectorAll('.cell-mark')];
- const rows=[];
- for(const row of [...table.rows].slice(1)){
-   const h=row.cells[0];
-   if(!h||!h.querySelector('table')||!row.offsetWidth)continue;
-   const cols=h.querySelector('table').rows[0].cells;
-   const name=cols[0].innerText.trim().split('\n')[0].trim();
-   if(!name)continue;
-   const cells=[];
-   for(const c of [...row.cells].slice(1)){
-     const date=header.cells[c.cellIndex]?.innerText.match(/\d\d\.\d\d/)?.[0];
-     for(const m of c.querySelectorAll('.cell-mark')){
-       if(m.getClientRects().length&&/\d/.test(m.innerText))
-         cells.push({date,text:m.innerText,index:all.indexOf(m)});
-     }
-   }
-   rows.push({name,reported:cols[2]?.innerText.trim()||'',cells});
- }
- return rows;
-}"""
+def read_period(q, units, lessons):
+    subjects = {}
+    for unit in rows(units, 'предметы'):
+        name = unit.get('unitName')
+        if not unit.get('unitId') or not isinstance(name, str) or not name.strip():
+            raise JournalError('Не удалось распознать предмет eSchool.')
+        subject = dict(name=name.strip(), marks=[])
+        average = number(unit.get('overMark', unit.get('average')))
+        if average is not None and 1 <= average <= 5:
+            subject['reported'] = average
+        subjects[str(unit['unitId'])] = subject
 
-
-def dismiss_notice(page):
-    # The optional duplicate-email notice must not change any profile settings.
-    # The message is split across several inline elements, including the email address.
-    buttons = page.get_by_role('button', name=re.compile('Закрыть')).filter(visible=True)
-    for button in reversed(buttons.all()):
-        if button.evaluate("""e=>{
-            let r=e.getBoundingClientRect();
-            const top=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
-            return (top && e.contains(top)) || e.closest('.modal.in,.modal.show,[role=dialog]')!==null;
-        }"""):
-            button.click(timeout=6500)
-            page.wait_for_timeout(450)
-            return True
-    return False
-
-
-def select_period(page, label):
-    menu = page.get_by_role('button', name=PERIOD).first
-    menu.wait_for(timeout=20000)
-    if menu.inner_text().strip() != label:
-        previous = page.locator('.cell-mark').first.element_handle(timeout=5000) if page.locator('.cell-mark').count() else None
-        menu.click()
-        option = page.get_by_text(label, exact=True).filter(visible=True).last
-        if not option.count():
-            raise JournalError('В дневнике не найдена выбранная четверть.')
-        option.click(timeout=5000)
-        if previous:
-            try:
-                page.wait_for_function('e => !e.isConnected', arg=previous, timeout=6000)
-            except Exception:
-                # A view that retained the old table might still show a half-year.
-                raise JournalError('Таблица не обновилась после переключения периода.') from None
-    page.get_by_role('button', name=label, exact=True).first.wait_for(timeout=15000)
-    page.wait_for_function("() => Array.from(document.querySelectorAll('table')).some(t=>t.rows.length>1 && t.offsetWidth && t.rows[0].innerText.includes('Учебный предмет'))", timeout=25000)
-    page.wait_for_timeout(650)
-
-
-def read_card(page, cell, values):
-    m = page.locator('.cell-mark').nth(cell['index'])
-    if parse_marks(m.inner_text()) != values:
-        raise JournalError('Изменился порядок оценок.')
-    # Center both axes so sticky columns cannot swallow the click.
-    m.evaluate("e=>e.scrollIntoView({block:'center',inline:'center',behavior:'instant'})")
-    m.click(timeout=7000)
-    label = page.get_by_text(WEIGHT).filter(visible=True).last
-    try:
-        label.wait_for(timeout=6000)
-    except Exception:
-        if page.get_by_text(re.compile(r'Информация о работе', re.I)).filter(visible=True).count():
-            raise JournalError('Карточка открылась без поля веса.') from None
-        raise
-    text = label.evaluate("""e=>{
-      let p=e.parentElement.parentElement.parentElement, base=p;
-      for(let i=0;i<6 && p && p!==document.body;i++,p=p.parentElement){
-        if(p.innerText.includes('Информация о работе') && p.innerText.includes('Оценки')
-           && p.innerText.length<3500)return p.innerText;
-      }
-      return base.innerText;
-    }""")
-    kind, weight = parse_card(text, values)
-    # Click the neutral heading. The sticky table header may be covered by the popup.
-    heading = page.get_by_text('Оценки за период', exact=True).filter(visible=True).last
-    if heading.count() and heading.evaluate("e=>!e.closest('a,button')"):
-        heading.click(timeout=3500)
-    else:
-        page.get_by_text('Учебный предмет', exact=True).first.click(timeout=3500)
-    if label.count():
-        page.mouse.move(1,1)
-        label.wait_for(state='hidden', timeout=3500)
-    return kind, weight
-
-
-def read_period(page, label):
-    select_period(page, label)
-    print('Период загружен.', flush=True)
-    rows = page.evaluate(TABLE)
-    if not rows:
-        raise JournalError('Не распознана таблица оценок.')
-    subjects = []
-    verified = False
-    for row in rows:
-        marks = []
-        for cell in row['cells']:
-            if not cell.get('date'):
-                raise JournalError('Не найдена дата урока.')
-            values = parse_marks(cell['text'])
-            kind, weight = read_card(page, cell, values)
-            if not verified:
-                print('Первая карточка проверена.', flush=True)
-                verified = True
-            marks.extend(dict(value=v, weight=weight, kind=kind, date=cell['date']) for v in values)
-        reported = row['reported'].replace(',', '.')
-        subject = dict(name=row['name'], marks=marks)
-        if re.fullmatch(r'[1-5](?:\.\d+)?', reported):
-            subject['reported'] = float(reported)
-            if not marks:
-                subject['mismatch'] = True
-            else:
-                calc = sum(m['value']*m['weight'] for m in marks) / sum(m['weight'] for m in marks)
-                if abs(calc - float(reported)) > 0.010001:
-                    subject['mismatch'] = True
-        subjects.append(subject)
-    if not any(s['marks'] for s in subjects) and any(s.get('reported') for s in subjects):
-        raise JournalError('В журнале есть баллы, но не распознаны оценки.')
-    if any(s.get('mismatch') for s in subjects):
-        print('Расхождения помечены в приложении.',flush=True)
-    return dict(label=label, subjects=subjects)
-
-
-def _collect(login, password, quarters, *, executable=None):
-    if not quarters or not all(q in (1, 2, 3, 4) for q in quarters):
-        raise JournalError('QUARTERS должен содержать номера четвертей от 1 до 4.')
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True, executable_path=executable)
-        page = browser.new_page(viewport={'width': 1800, 'height': 1050}, locale='ru-RU')
-        page.set_default_timeout(12000)
-        def resource_failed(req):
-            if req.resource_type in ('script','document','stylesheet'):
-                message = req.failure or ''
-                code = next((x for x in ('ERR_CONNECTION_RESET','ERR_TIMED_OUT','ERR_CONNECTION_CLOSED','ERR_FAILED','ERR_NAME_NOT_RESOLVED','ERR_ABORTED') if x in message),'other')
-                print('PHASE asset unavailable', req.resource_type, code, flush=True)
-        page.on('requestfailed',resource_failed)
-        def http_error(res):
-            if res.request.resource_type in ('script','document','stylesheet') and res.status>=400:
-                print('PHASE HTTP',res.request.resource_type,res.status,flush=True)
-        page.on('response',http_error)
-        # Retry only on transient failures before sending credentials.
-        user = page.locator('input#inputLogin, input[name="username"], input[autocomplete="username"]').filter(visible=True).first
-        secret = page.locator('input#inputPassword, input[name="inputPassword"], input[type="password"]').filter(visible=True).first
-        for attempt in range(3):
-            try:
-                response = page.goto(LOGIN, wait_until='commit', timeout=25000)
-            except Exception:
-                if attempt==2:
-                    raise
-                page.wait_for_timeout(3000)
-                continue
-            if response and response.status >= 400:
-                raise JournalError(f'Страница входа eSchool вернула HTTP {response.status}.')
-            try:
-                user.wait_for(timeout=27000)
-                secret.wait_for(timeout=12000)
-                break
-            except Exception:
-                blank = page.evaluate("()=>!document.body?.innerText.trim() && !document.querySelector('input,iframe') && document.readyState==='loading'")
-                if not blank or attempt==2:
-                    raise JournalError('Форма входа eSchool не загрузилась.') from None
-                print('Страница не загрузилась. Повторяю запрос до ввода данных.',flush=True)
-                page.wait_for_timeout(2500)
-        url = urlsplit(page.url)
-        if (url.scheme, url.netloc, url.path.lower().rstrip('/')) != ('https','app.eschool.center','/login'):
-            raise JournalError('Страница входа eSchool изменилась.')
-        user.fill(login)
-        secret.fill(password)
-        page.locator('#btn-login').click()
+    def add(lesson, part, mark):
+        if 'markValue' not in mark and 'markVal' not in mark:
+            raise JournalError('В ответе eSchool нет поля оценки.')
+        values = parse_marks(mark.get('markValue', mark.get('markVal')))
+        if not values:
+            return
+        weight = number(part.get('mrkWt', part.get('mktWt')))
+        if not weight or weight > 1000:
+            raise JournalError('Отсутствует или не распознан вес работы eSchool.')
+        key = str(lesson.get('unitId') or '')
+        if key not in subjects:
+            name = lesson.get('subject')
+            if not key or not isinstance(name, str) or not name.strip():
+                raise JournalError('Не удалось сопоставить оценку с предметом.')
+            subjects[key] = dict(name=name.strip(), marks=[])
         try:
-            page.wait_for_url('https://app.eschool.center/Private/**', timeout=35000)
-        except Exception:
-            raise JournalError('Вход не подтверждён. Проверь секреты и способ входа eSchool.') from None
-        print('Вход подтверждён.', flush=True)
-        page.wait_for_timeout(2000)
-        if dismiss_notice(page):
-            print('Уведомление закрыто.',flush=True)
-        if '/Private/studentMarks' not in page.url:
-            link = page.get_by_role('link', name='Оценки за период', exact=True).first
-            link.wait_for(timeout=20000)
-            # Use the journal's own same-origin link for the read-only grade view.
-            dest = link.evaluate("a=>a.href")
-            route=urlsplit(dest)
-            if (route.scheme,route.netloc,route.path) != ('https','app.eschool.center','/Private/studentMarks'):
-                raise JournalError('Адрес журнала изменился.')
-            page.goto(dest, wait_until='commit', timeout=45000)
-        page.get_by_role('button', name=PERIOD).first.wait_for(timeout=25000)
-        page.wait_for_timeout(1200)
-        dismiss_notice(page)
-        periods = [read_period(page, f'{q} четверть') for q in sorted(set(quarters))]
-        browser.close()
-    return dict(periods=periods, updated=datetime.now(timezone.utc).isoformat())
+            dt = date_time(lesson.get('startDt') or mark.get('markDt') or mark.get('markDate'))
+        except (ValueError, OSError, OverflowError):
+            raise JournalError('Не распознана дата урока eSchool.') from None
+        kind = str(part.get('lptName') or 'Работа')[:80]
+        for value in values:
+            subjects[key]['marks'].append((dt, dict(date=dt.strftime('%d.%m'), kind=kind,
+                                                   value=value, weight=weight)))
 
-def collect(login, password, quarters, *, executable=None):
-    """Report only fixed operation names and local line numbers in public CI."""
+    for lesson in rows(lessons, 'уроки'):
+        if 'markVal' in lesson and 'part' not in lesson:
+            add(lesson, lesson, lesson)
+            continue
+        for part in rows(lesson.get('part') or [], 'работы'):
+            for mark in rows(part.get('mark') or [], 'оценки'):
+                add(lesson, part, mark)
+    if not subjects:
+        raise JournalError('eSchool вернул пустой список предметов.')
+    for subject in subjects.values():
+        marks = [m for _, m in sorted(subject['marks'], key=lambda x: x[0])]
+        subject['marks'] = marks
+        if 'reported' in subject:
+            if not marks:
+                raise JournalError('Есть средний балл, но нет оценок. Публикация остановлена.')
+            calc = sum(m['value'] * m['weight'] for m in marks) / sum(m['weight'] for m in marks)
+            if abs(calc - subject['reported']) > .010001:
+                subject['mismatch'] = True
+    return dict(label=f'{q} четверть', subjects=list(subjects.values()))
+
+
+def sync(client, login, password, quarters, now):
+    uid = authenticate(client, login, password)
+    print('Вход в API eSchool подтверждён.', flush=True)
+    years = rows(request(client, 'yearplan/academyears'), 'учебные годы')
+    classes = rows(request(client, 'usr/getClassByUser', userId=uid), 'классы')
+    group = current_group(years, classes, now)
+    schedule = request(client, 'dict/periods/0', groupId=group)
+    periods = []
+    for q in sorted(set(quarters)):
+        params = dict(userId=uid, eiId=quarter_id(schedule, q))
+        units = request(client, 'student/getDiaryUnits/', **params)
+        lessons = request(client, 'student/getDiaryPeriod_', **params)
+        periods.append(read_period(q, units, lessons))
+        print('Данные за четверть проверены.', flush=True)
+    if not any(s['marks'] for p in periods for s in p['subjects']):
+        raise JournalError('Нет распознанных оценок. Предыдущая выгрузка сохранена.')
+    return dict(periods=periods, updated=now.astimezone(timezone.utc).isoformat())
+
+
+def collect(login, password, quarters):
+    if not quarters or not all(q in (1, 2, 3, 4) for q in quarters):
+        raise JournalError('Укажи четверти от 1 до 4.')
+    proxy = proxy_url(os.environ.pop('ESCHOOL_PROXY', ''))
+    print('API eSchool через прокси.' if proxy else 'Прямое подключение к API eSchool.', flush=True)
     try:
-        return _collect(login, password, quarters, executable=executable)
+        with httpx.Client(base_url=API, proxy=proxy, timeout=35, trust_env=False,
+                          follow_redirects=False, cookies={'site_ver': 'app'}) as client:
+            return sync(client, login, password, quarters, datetime.now(MSK))
     except JournalError:
         raise
-    except Exception as exc:
-        frames = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename == __file__]
-        location = ', '.join(f'{f.name}:{f.lineno}' for f in frames)
-        cause = next((name for name in ('ERR_CONNECTION_RESET', 'ERR_CERT_AUTHORITY_INVALID',
-            'ERR_TIMED_OUT', 'ERR_NAME_NOT_RESOLVED', 'ERR_CONNECTION_CLOSED',
-            'ERR_CONNECTION_REFUSED', 'ERR_CERT_DATE_INVALID', 'intercepts pointer events',
-            'strict mode violation', 'not visible', 'Timeout') if name in str(exc)), 'unknown')
-        raise JournalError(f'STEPFAIL {location} {type(exc).__name__} {cause}') from None
+    except Exception:
+        raise JournalError('Ошибка клиента eSchool. Проверь настройки и формат API.') from None

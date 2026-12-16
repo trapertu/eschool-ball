@@ -56,4 +56,4 @@ if __name__ == '__main__':
     except JournalError as exc:
         raise SystemExit(str(exc)) from None
     except Exception:
-        raise SystemExit('Сборка остановлена. Проверь доступность eSchool, браузер и разметку карточек. Подробности скрыты для защиты данных.') from None
+        raise SystemExit('Сборка остановлена. Проверь доступность API eSchool. Подробности скрыты для защиты данных.') from None
