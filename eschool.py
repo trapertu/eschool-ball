@@ -167,13 +167,20 @@ def read_period(page, label):
                 verified = True
             marks.extend(dict(value=v, weight=weight, kind=kind, date=cell['date']) for v in values)
         reported = row['reported'].replace(',', '.')
+        subject = dict(name=row['name'], marks=marks)
         if re.fullmatch(r'[1-5](?:\.\d+)?', reported):
+            subject['reported'] = float(reported)
             if not marks:
-                raise JournalError('В таблице есть балл без доступных оценок.')
-            calc = sum(m['value']*m['weight'] for m in marks) / sum(m['weight'] for m in marks)
-            if abs(calc - float(reported)) > 0.010001:
-                raise JournalError('Средний балл не совпал с eSchool. Старая выгрузка сохранена.')
-        subjects.append(dict(name=row['name'], marks=marks))
+                subject['mismatch'] = True
+            else:
+                calc = sum(m['value']*m['weight'] for m in marks) / sum(m['weight'] for m in marks)
+                if abs(calc - float(reported)) > 0.010001:
+                    subject['mismatch'] = True
+        subjects.append(subject)
+    if not any(s['marks'] for s in subjects) and any(s.get('reported') for s in subjects):
+        raise JournalError('В журнале есть баллы, но не распознаны оценки.')
+    if any(s.get('mismatch') for s in subjects):
+        print('Расхождения помечены в приложении.',flush=True)
     return dict(label=label, subjects=subjects)
 
 
