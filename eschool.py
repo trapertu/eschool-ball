@@ -194,38 +194,29 @@ def _collect(login, password, quarters, *, executable=None):
             if res.request.resource_type in ('script','document','stylesheet') and res.status>=400:
                 print('PHASE HTTP',res.request.resource_type,res.status,flush=True)
         page.on('response',http_error)
-        # Retry an idempotent navigation only. Never resend credentials.
-        for attempt in range(2):
-            try:
-                response = page.goto(LOGIN, wait_until='commit', timeout=32000)
-                break
-            except Exception:
-                if attempt:
-                    raise
-                print('Страница входа не ответила. Повторяю загрузку без учётных данных.',flush=True)
-                page.wait_for_timeout(3000)
-        if response and response.status >= 400:
-            raise JournalError(f'Страница входа eSchool вернула HTTP {response.status}.')
-        print('Страница входа ответила.', flush=True)
-        # Some deployments render the form only after the client has initialized.
+        # Retry only on transient failures before sending credentials.
         user = page.locator('input#inputLogin, input[name="username"], input[autocomplete="username"]').filter(visible=True).first
         secret = page.locator('input#inputPassword, input[name="inputPassword"], input[type="password"]').filter(visible=True).first
-        try:
-            user.wait_for(timeout=45000)
-            secret.wait_for(timeout=12000)
-        except Exception:
-            state = page.evaluate("""() => {
-              const t=document.body?.innerText || '';
-              if (/captcha|капч|не робот|проверка браузера|проверяем ваш браузер|checking your browser|challenge|verify you are human/i.test(t)) return 'verification';
-              if (/blocked|заблокирован|access denied|доступ ограничен|запрещен|доступ запрещён/i.test(t)) return 'denied';
-              if (/технически[ех] работ|maintenance/i.test(t)) return 'maintenance';
-              if (document.querySelector('input')) return 'other form';
-              if (document.querySelector('iframe')) return 'external frame';
-              if (t.trim().length===0) return 'blank page';
-              if (/eschool|Электронная школа/i.test(t)) return 'school landing page';
-              return 'unrecognized page'
-            }""")
-            raise JournalError(f'STEPFAIL login form: {state}, document {page.evaluate("document.readyState")}') from None
+        for attempt in range(3):
+            try:
+                response = page.goto(LOGIN, wait_until='commit', timeout=25000)
+            except Exception:
+                if attempt==2:
+                    raise
+                page.wait_for_timeout(3000)
+                continue
+            if response and response.status >= 400:
+                raise JournalError(f'Страница входа eSchool вернула HTTP {response.status}.')
+            try:
+                user.wait_for(timeout=27000)
+                secret.wait_for(timeout=12000)
+                break
+            except Exception:
+                blank = page.evaluate("()=>!document.body?.innerText.trim() && !document.querySelector('input,iframe') && document.readyState==='loading'")
+                if not blank or attempt==2:
+                    raise JournalError('Форма входа eSchool не загрузилась.') from None
+                print('Страница не загрузилась. Повторяю запрос до ввода данных.',flush=True)
+                page.wait_for_timeout(2500)
         url = urlsplit(page.url)
         if (url.scheme, url.netloc, url.path.lower().rstrip('/')) != ('https','app.eschool.center','/login'):
             raise JournalError('Страница входа eSchool изменилась.')
@@ -248,7 +239,7 @@ def _collect(login, password, quarters, *, executable=None):
             route=urlsplit(dest)
             if (route.scheme,route.netloc,route.path) != ('https','app.eschool.center','/Private/studentMarks'):
                 raise JournalError('Адрес журнала изменился.')
-            page.goto(dest, wait_until='domcontentloaded', timeout=45000)
+            page.goto(dest, wait_until='commit', timeout=45000)
         page.get_by_role('button', name=PERIOD).first.wait_for(timeout=25000)
         page.wait_for_timeout(1200)
         dismiss_notice(page)
