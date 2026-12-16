@@ -6,8 +6,14 @@ on:
         description: 'Проверить API без прокси и без публикации'
         type: boolean
         default: false
+      pair_sha256:
+        description: 'Только при первой привязке Telegram — SHA-256 одноразового кода. Обычно оставь пустым.'
+        type: string
+        required: false
   schedule:
-    - cron: '17 10,15 * * 1-6'
+    # UTC, Monday–Saturday, 08:00 through 20:00 Moscow time.
+    - cron: '0,30 5-16 * * 1-6'
+    - cron: '0 17 * * 1-6'
 permissions:
   contents: read
 concurrency:
@@ -62,11 +68,41 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Set Telegram menu
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/download-artifact@v8
+        with:
+          name: github-pages
+          path: published
+      - name: Read encrypted journal from this deployment
+        run: |
+          if tar -tf published/artifact.tar | grep -Fxq './journal.enc'; then
+            tar -xf published/artifact.tar ./journal.enc
+          elif [ -n "$LIVE" ]; then
+            exit 1
+          fi
+        env:
+          LIVE: ${{ secrets.GRADES_KEY != '' && 'yes' || '' }}
+      - uses: actions/cache/restore@v6
+        with:
+          path: ball-notify.enc
+          key: ball-notify-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ball-notify-v1-
+      - name: Check private Telegram notifications
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          GRADES_KEY: ${{ secrets.GRADES_KEY }}
+          PAIR_SHA256: ${{ inputs.pair_sha256 }}
+          UPDATE_MENU: ${{ github.event_name == 'workflow_dispatch' }}
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
-        run: python3 telegram_bot.py
+        run: python notifications.py
+      - uses: actions/cache/save@v6
+        if: success() && hashFiles('ball-notify.enc') != ''
+        with:
+          path: ball-notify.enc
+          key: ball-notify-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
   telegram-on-sync-failure:
     if: failure() && needs.build.result == 'failure' && github.event_name == 'workflow_dispatch' && !inputs.test_direct
