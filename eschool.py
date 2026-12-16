@@ -19,6 +19,10 @@ class JournalError(Exception):
     """Only fixed messages, step names and status codes may appear in public CI."""
 
 
+class ConnectionFailure(JournalError):
+    """Network interruption only. API rejections never activate the fallback."""
+
+
 def proxy_url(raw):
     if not raw:
         return None
@@ -55,7 +59,9 @@ def request(client, path, *, form=None, **params):
             raise JournalError('Не удалось подключиться через ESCHOOL_PROXY.') from None
         except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError) as err:
             if attempt == 2 or (form is not None and not isinstance(err, httpx.ConnectTimeout)):
-                raise JournalError(f'eSchool {path} — истекло время ожидания или соединение прервано.') from None
+                if form is None or isinstance(err, httpx.ConnectTimeout):
+                    raise ConnectionFailure(f'eSchool {path} — соединение прервано.') from None
+                raise JournalError('Вход не подтверждён из-за сетевой ошибки.') from None
         except httpx.HTTPError:
             raise JournalError(f'eSchool {path} — ошибка соединения.') from None
         print(f'Повтор запроса eSchool {path} после временного сбоя.', flush=True)
@@ -274,9 +280,20 @@ def collect(login, password, quarters):
     if not quarters or not all(q in (1, 2, 3, 4) for q in quarters):
         raise JournalError('Укажи четверти от 1 до 4.')
     proxy = proxy_url(os.environ.pop('ESCHOOL_PROXY', ''))
+    backup = os.environ.pop('ESCHOOL_BACKUP', '') if not proxy else ''
+    try:
+        return collect_once(login, password, quarters, proxy)
+    except ConnectionFailure:
+        if not backup:
+            raise
+        print('Сетевой сбой. Повторяю синхронизацию через резервное подключение eSchool.', flush=True)
+        return collect_once(login, password, quarters, proxy_url(backup))
+
+
+def collect_once(login, password, quarters, proxy):
     print('API eSchool через прокси.' if proxy else 'Прямое подключение к API eSchool.', flush=True)
     try:
-        with httpx.Client(base_url=API, proxy=proxy, timeout=httpx.Timeout(30, connect=12), trust_env=False,
+        with httpx.Client(base_url=API, proxy=proxy, timeout=httpx.Timeout(18, connect=10), trust_env=False,
                           follow_redirects=False, cookies={'site_ver': 'app'},
                           headers={'User-Agent': 'eschool-ball/1.0',
                                    'Accept': 'application/json, text/plain, */*',

@@ -198,6 +198,12 @@ def main():
             print('Чат уже привязан.')
         else:
             print('Привязка подтверждена Telegram.' if state.get('owner') else 'Команда привязки не найдена.')
+    if not state.get('owner'):
+        print('Привязка Telegram отсутствует.')
+    elif not state.get('enabled'):
+        print('Уведомления приостановлены.')
+    else:
+        print('Подписка Telegram активна.')
     print('Проверка уведомлений завершена.')
 
 
