@@ -77,9 +77,19 @@ TABLE = r"""() => {
 
 def dismiss_notice(page):
     # The optional duplicate-email notice must not change any profile settings.
-    for button in page.get_by_role('button', name=re.compile('Закрыть')).all():
-        if button.is_visible() and button.evaluate("e=>getComputedStyle(e).opacity!=='0' && !e.closest('[aria-hidden=true]')"):
-            button.click(timeout=3000)
+    # Ignore the hidden help pane, which also has a Close button.
+    warning = page.get_by_text(re.compile("зарегистрированы другие аккаунты|Количество аккаунтов, привязанных", re.I))
+    if not warning.filter(visible=True).count():
+        return
+    buttons = page.get_by_role('button', name=re.compile('Закрыть')).filter(visible=True)
+    for button in reversed(buttons.all()):
+        if button.evaluate("""e=>{
+            let r=e.getBoundingClientRect();
+            const top=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+            return top && e.contains(top);
+        }"""):
+            button.click(timeout=6500)
+            warning.first.wait_for(state='hidden',timeout=6500)
             break
 
 
