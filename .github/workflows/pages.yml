@@ -60,3 +60,20 @@ jobs:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
         run: python3 telegram_bot.py
+
+  telegram-on-sync-failure:
+    if: failure() && needs.build.result == 'failure' && github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Configure menu for previously deployed site
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          PAGE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: |
+          curl -fsS --max-time 25 -o /dev/null "$PAGE_URL"
+          python3 telegram_bot.py
