@@ -70,7 +70,7 @@ jobs:
                       s = ' '.join(html.unescape(re.sub('<[^>]+>', ' ',value)).lower().replace('ё','е').split())
                       tags.update(name for name,pattern in TOPICS.items() if re.search(pattern,s))
               for obj in [row]+(row.get('part') or []):
-                  for key in ('topic','lessonTopic','theme','lessonTheme','lessonName','text','description','title','task','homework','cat'):
+                  for key in ('subject','taskText','preview','partName','topic','lessonTopic','theme','lessonTheme','lessonName','text','description','title','task','homework','cat'):
                       classify(obj.get(key))
                   for v in obj.get('variant') or []:
                       classify(v.get('text'))
@@ -80,7 +80,7 @@ jobs:
               from datetime import datetime, timedelta
               e.authenticate(client, login, password)
               user = e.request(client, 'state', menu='false')['user']
-              pid = (user.get('currentPosition') or {}).get('prsId') or user.get('prsId')
+              pid = user.get('prsId') or (user.get('currentPosition') or {}).get('prsId')
               if not pid or not str(pid).isdigit(): raise e.JournalError('No student profile.')
               start = datetime(2026, 8, 31, tzinfo=e.MSK)
               end = datetime(2026, 12, 17, tzinfo=e.MSK)
@@ -91,8 +91,8 @@ jobs:
                                    d1=int(start.timestamp()*1000),d2=int(stop.timestamp()*1000)-1)
                   if 'result' in resp and isinstance(resp['result'],dict): resp = resp['result']
                   for row in resp.get('lesson') or []:
-                      subject = str(row.get('subject') or (row.get('unit') or {}).get('name'))
-                      if 'геометр' not in subject.lower(): continue
+                      subject = str((row.get('unit') or {}).get('name') or row.get('subject'))
+                      if not subject.lower().startswith('геометр'): continue
                       d = e.date_time(row['date']).date().isoformat()
                       if not '2026-09-01' <= d <= '2026-12-16': continue
                       identity = (d, row.get('id'), row.get('numInDay'))
@@ -100,8 +100,29 @@ jobs:
                       seen.add(identity)
                       days.append([d,labels(row)])
                   start = stop
+              # The assignment-list API uses PUT [] for its read-only search.
+              years=e.rows(e.request(client,'yearplan/academyears'),'years')
+              year=next((v.get('yearId') or v.get('id') for v in years if e.start_year(v)==2026),None)
+              if year and len([1 for d,t in days if t])<25:
+                  start=datetime(2026,9,1,tzinfo=e.MSK)
+                  while start<end:
+                      stop=min(end,start+timedelta(days=28))
+                      args=dict(prsId=pid,yearId=year,isOdod=0,begDate=int(start.timestamp()*1000),endDate=int(stop.timestamp()*1000)-1)
+                      response=client.put('student/getLPartListPupil',params=args,json=[])
+                      if response.status_code!=200: break
+                      for row in e.rows(response.json(),'tasks'):
+                          if 'геометр' not in str(row.get('unitName')).lower() or not row.get('passDt'): continue
+                          d=e.date_time(row['passDt']).date().isoformat()
+                          if not '2026-09-01'<=d<='2026-12-16': continue
+                          tags=set(labels(row))
+                          if row.get('hasTask') and row.get('partId') and not any(t for day,t in days if day==d):
+                              part=e.request(client,'student/getLPartPupil',prsId=pid,partId=row['partId'])
+                              for item in e.rows(part,'part'):
+                                  tags.update(labels(item))
+                          if tags: days.append([d,sorted(tags)])
+                      start=stop
               if not days: raise e.JournalError('No geometry lessons.')
-              return dict(days=sorted(days))
+              return dict(days=[[d,sorted(set(k for day,ls in days if day==d for k in ls))] for d in sorted(set(day for day,ls in days))])
           
           def seal(data):
               recipient = ser.load_der_public_key(base64.b64decode('MCowBQYDK2VuAyEAwN9q/WEDjXCsxkhC90xqAZ3FTYWCkvOULqTOQ528glk='))
