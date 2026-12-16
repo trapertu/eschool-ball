@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 from datetime import datetime, timezone
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
@@ -53,7 +54,21 @@ def request(client, path, *, form=None, **params):
     if status == 409 or (path == 'login' and response.content.strip() == b'3'):
         raise JournalError('eSchool требует подтверждения входа. Автоматический вход остановлен.')
     if status != 200:
-        raise JournalError(f'eSchool {path} — HTTP {status}.')
+        # Report only a fixed classification, never cookies, URLs, content or headers.
+        body = response.text[:16000].lower()
+        kind = 'другой ответ'
+        if any(s in body for s in ('captcha', 'challenge-platform', 'checking your browser',
+                                   'проверка браузера', 'verify you are human', 'ddos-guard')):
+            kind = 'требуется проверка на сайте'
+        elif 'json' in response.headers.get('content-type', ''):
+            kind = 'ответ API'
+        elif 'maintenance' in body or 'технические работы' in body:
+            kind = 'технические работы'
+        elif 'no server is available' in body or 'no healthy upstream' in body:
+            kind = 'сервер приложения недоступен'
+        elif '<html' in body:
+            kind = 'страница HTML'
+        raise JournalError(f'eSchool {path} — HTTP {status} ({kind}).')
     if path == 'login':
         if response.content.strip() in (b'1', b'4'):
             raise JournalError('eSchool отклонил вход. Проверь доступ к аккаунту.')
@@ -65,8 +80,9 @@ def request(client, path, *, form=None, **params):
 
 
 def authenticate(client, login, password):
-    device = dict(cliType='web', cliVer='1.0', deviceName='eschool-ball',
-                  deviceModel='GitHub Actions', cliOs='Linux', cliOsVer='', pushToken='')
+    device = dict(cliType='web', cliVer='v.4441', deviceName='eschool-ball',
+                  deviceModel='GitHub Actions', cliOs='Linux', cliOsVer=None,
+                  deviceId=secrets.token_hex(16), pushToken=secrets.token_hex(32))
     request(client, 'login', form=dict(username=login, device=json.dumps(device),
                                       password=hashlib.sha256(password.encode()).hexdigest()))
     state = request(client, 'state', menu='false')
@@ -245,7 +261,11 @@ def collect(login, password, quarters):
     print('API eSchool через прокси.' if proxy else 'Прямое подключение к API eSchool.', flush=True)
     try:
         with httpx.Client(base_url=API, proxy=proxy, timeout=35, trust_env=False,
-                          follow_redirects=False, cookies={'site_ver': 'app'}) as client:
+                          follow_redirects=False, cookies={'site_ver': 'app'},
+                          headers={'User-Agent': 'eschool-ball/1.0',
+                                   'Accept': 'application/json, text/plain, */*',
+                                   'Origin': 'https://app.eschool.center',
+                                   'Referer': 'https://app.eschool.center/'}) as client:
             return sync(client, login, password, quarters, datetime.now(MSK))
     except JournalError:
         raise
