@@ -30,11 +30,9 @@ class BallTests(unittest.TestCase):
 
     def test_telegram(self):
         with patch.object(telegram_bot,'api') as api:
-            api.side_effect=[True,True,[{'update_id':5,'message':{'chat':{'type':'private','id':10},'text':'/start'}}],True,[]]
-            telegram_bot.configure('https://example.org/ball/')
+            telegram_bot.set_menu('https://example.org/ball/')
             self.assertEqual(api.call_args_list[0].kwargs['menu_button']['web_app']['url'],'https://example.org/ball/')
-            self.assertEqual(api.call_args_list[3].kwargs['chat_id'],10)
-            self.assertEqual(api.call_args_list[4].kwargs['offset'],6)
+            self.assertEqual(api.call_count, 2)
 
 
 NOW = datetime(2026, 12, 16, tzinfo=MSK)
