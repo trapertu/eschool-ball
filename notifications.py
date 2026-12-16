@@ -98,7 +98,7 @@ def send(chat, text, app):
         reply_markup={'inline_keyboard': [[{'text': 'Открыть оценки', 'web_app': app}]]})
 
 
-def process(state, journal, app, pair_hash='', now=None):
+def process(state, journal, app, pair_hash='', now=None, *, test=False):
     """Authorize only the private sender of a matching one-time command."""
     now = int(time.time()) if now is None else now
     if state.get('source') != journal['source']:
@@ -157,6 +157,13 @@ def process(state, journal, app, pair_hash='', now=None):
         text = summary(old, journal)
         if text:
             send(owner, text, app)
+            if test:
+                print('Telegram принял уведомление.')
+        elif test:
+            send(owner, '🔔 Проверка прошла. Журнал обновлён, уведомления подключены. Новых оценок с прошлой проверки нет.', app)
+            print('Telegram принял тестовое сообщение.')
+    elif test and not (owner and enabled):
+        print('Нет активной подписки. Проверь привязку и команду /notify.')
     state.update(owner=owner, enabled=enabled, journal=journal)
     return state
 
@@ -184,7 +191,7 @@ def main():
         app = {'url': os.environ['PAGE_URL'].rstrip('/')+'/'}
     pair_hash = os.getenv('PAIR_SHA256', '').strip()
     was_bound = bool(state.get('owner'))
-    state = process(state, journal, app, pair_hash)
+    state = process(state, journal, app, pair_hash, test=os.getenv('NOTIFY_TEST') == 'true')
     STATE.write_bytes(checkpoint(state, key))
     if pair_hash:
         if was_bound:

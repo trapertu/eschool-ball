@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timezone
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
@@ -39,17 +40,26 @@ def proxy_url(raw):
 
 
 def request(client, path, *, form=None, **params):
-    try:
-        if form is not None:
-            response = client.post(path, data=form)
-        else:
-            response = client.get(path, params=params)
-    except httpx.ProxyError:
-        raise JournalError('Не удалось подключиться через ESCHOOL_PROXY.') from None
-    except httpx.TimeoutException:
-        raise JournalError(f'eSchool {path} — истекло время ожидания.') from None
-    except httpx.HTTPError:
-        raise JournalError(f'eSchool {path} — ошибка соединения.') from None
+    # Repeat idempotent reads only. A connect timeout precedes sending the form.
+    for attempt in range(3):
+        try:
+            if form is not None:
+                response = client.post(path, data=form)
+            else:
+                response = client.get(path, params=params)
+            if (form is not None or attempt == 2 or response.status_code not in (502, 503, 504)
+                    or any(word in response.text[:16000].lower()
+                           for word in ('captcha', 'challenge', 'проверка браузера', 'ddos-guard'))):
+                break
+        except httpx.ProxyError:
+            raise JournalError('Не удалось подключиться через ESCHOOL_PROXY.') from None
+        except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError) as err:
+            if attempt == 2 or (form is not None and not isinstance(err, httpx.ConnectTimeout)):
+                raise JournalError(f'eSchool {path} — истекло время ожидания или соединение прервано.') from None
+        except httpx.HTTPError:
+            raise JournalError(f'eSchool {path} — ошибка соединения.') from None
+        print(f'Повтор запроса eSchool {path} после временного сбоя.', flush=True)
+        time.sleep(2 ** (attempt + 1))
     status = response.status_code
     if status == 409 or (path == 'login' and response.content.strip() == b'3'):
         raise JournalError('eSchool требует подтверждения входа. Автоматический вход остановлен.')
@@ -266,7 +276,7 @@ def collect(login, password, quarters):
     proxy = proxy_url(os.environ.pop('ESCHOOL_PROXY', ''))
     print('API eSchool через прокси.' if proxy else 'Прямое подключение к API eSchool.', flush=True)
     try:
-        with httpx.Client(base_url=API, proxy=proxy, timeout=35, trust_env=False,
+        with httpx.Client(base_url=API, proxy=proxy, timeout=httpx.Timeout(30, connect=12), trust_env=False,
                           follow_redirects=False, cookies={'site_ver': 'app'},
                           headers={'User-Agent': 'eschool-ball/1.0',
                                    'Accept': 'application/json, text/plain, */*',
