@@ -24,12 +24,12 @@ jobs:
         with:
           node-version: '24'
       - run: pip install -r requirements.txt
-      - run: python -m playwright install --with-deps chromium
       - run: |
           python -m unittest discover -s tests
           node --test tests/math.mjs
       - name: Build and encrypt
         env:
+          ESCHOOL_PROXY: ${{ secrets.ESCHOOL_PROXY }}
           ESCHOOL_LOGIN: ${{ secrets.ESCHOOL_LOGIN }}
           ESCHOOL_PASSWORD: ${{ secrets.ESCHOOL_PASSWORD }}
           GRADES_KEY: ${{ secrets.GRADES_KEY }}
