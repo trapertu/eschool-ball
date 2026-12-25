@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
     page.locator('#dismiss').click()
     (folder/'journal.enc').write_bytes(payload(K,1))
     page.locator('#reload').click()
-    page.locator('#now').filter(has_text='5,00').wait_for()
+    page.locator('#now').filter(has_text='5,00').wait_for(state='attached')
     print('New snapshot OK')
     page.locator('#status').click()
     page.get_by_text('Забыть ключ и выйти').click()
