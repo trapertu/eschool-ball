@@ -68,6 +68,9 @@ function render(){
   $('delta').classList.toggle('minus',b<a);
   $('tip').textContent=added.length?'Добавлено в прогноз · '+added.length+'   /   В журнале без изменений':'Нажми на оценку, чтобы увидеть прогноз';
   $('reset').disabled=!added.length;
+  const shown=added.length?b:(sub.reported??a),hero=document.querySelector('.hero');
+  hero.dataset.g=shown==null?'':shown>=4.5?5:shown>=3.5?4:shown>=2.5?3:2;
+  hero.style.setProperty('--pos',shown==null?0:Math.min(1,Math.max(0,(shown-2)/3)));
   $('added').replaceChildren();
   added.forEach(({value,weight},i)=>{
     const chip=action('',()=>{added.splice(i,1);render()});
