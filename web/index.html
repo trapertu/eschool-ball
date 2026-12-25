@@ -23,28 +23,28 @@
 <button class="icon" id="theme" aria-label="Сменить тему"><svg class="ic"><use href="#moon"/></svg></button>
 </nav></header>
 <main hidden id="board">
-<aside id="side">
-<div class="line"><h2>Предметы <span id="count"></span></h2><button class="icon mobile" id="hide" aria-label="Закрыть"><svg class="ic"><use href="#close"/></svg></button></div>
+<div id="side">
+<section class="card"><h2 id="dayTitle">Сегодня</h2><div id="today"></div></section>
+<div class="line"><h2>Предметы <span id="count"></span></h2></div>
 <label class="search"><svg class="ic"><use href="#search"/></svg><input id="query" type="search" placeholder="Найти предмет" aria-label="Найти предмет"></label>
 <div id="list"></div>
-</aside>
+</div>
 <section class="content">
 <div class="hero">
-<button id="subject"><span id="title"></span><svg class="ic"><use href="#down"/></svg></button>
+<button id="subject" aria-label="Назад к предметам">‹ <span id="title"></span></button>
 <div class="results" aria-live="polite">
 <div><small>Сейчас</small><strong id="now"></strong></div>
 <svg class="arrow" viewBox="0 0 44 24"><path d="M2 12h38m-10-10 10 10-10 10"/></svg>
 <div><small>Прогноз</small><strong id="next"></strong></div>
 <b id="delta" hidden></b>
 </div>
-<div class="scale" aria-hidden="true"><i></i><em>2</em><em>3</em><em>4</em><em>5</em></div>
 <div class="hint" id="tip"></div>
 </div>
 <article class="calc">
 <div class="line"><h2>Что если получить…</h2><button id="reset" disabled>Сбросить</button></div>
 <div id="grades" aria-label="Добавить оценку"></div>
-<div class="weights"><label for="weight">Коэффициент</label><div id="presets"></div>
-<input id="weight" value="1,75" type="text" inputmode="decimal" maxlength="8" aria-label="Свой коэффициент"></div>
+<div class="weights"><span>Коэффициент</span><div id="presets"></div>
+<label class="own">Свой коэффициент<input id="weight" value="1,75" type="text" inputmode="decimal" maxlength="8"></label></div>
 <div id="warning" role="alert"></div>
 <div id="added"></div>
 </article>
@@ -52,8 +52,8 @@
 <div class="line"><h2>Оценки <span id="qty"></span></h2><button id="info">Как считаем?</button></div>
 <div id="history"></div>
 </article>
-<div class="bottom"><span id="stamp"></span><button id="reload"><svg class="ic"><use href="#refresh"/></svg>Обновить</button></div>
 </section>
+<div class="bottom"><span id="stamp"></span><button id="reload"><svg class="ic"><use href="#refresh"/></svg>Обновить</button></div>
 </main>
 <dialog id="dialog"><div class="line"><h2 id="heading"></h2><button class="icon" id="dismiss" aria-label="Закрыть"><svg class="ic"><use href="#close"/></svg></button></div><div id="message"></div></dialog>
 <div id="loading">Загружаю оценки…</div>

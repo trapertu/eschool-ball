@@ -18,22 +18,42 @@ const modal=(title,...nodes)=>{
 };
 const num=n=>String(n).replace('.',',');
 const grade=v=>make('span',v,'mark g'+v);
-function closeList(){$('side').classList.remove('open');document.body.style.overflow=''}
-$('hide').onclick=closeList;
-$('subject').onclick=()=>{if(matchMedia('(max-width:760px)').matches){$('side').classList.add('open');document.body.style.overflow='hidden'}else $('query').focus()};
+function closeList(){$('board').classList.remove('open');window.scrollTo(0,0)}
+$('subject').onclick=closeList;
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeList()});
 $('query').oninput=list;
+const tone=v=>v==null?'':'g'+(v>=4.5?5:v>=3.5?4:v>=2.5?3:2);
+const isoDay=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow'}).format(new Date());
+function schedule(){
+  const box=$('today'),all=data.schedule,now=isoDay();
+  box.replaceChildren();$('dayTitle').textContent='Сегодня';
+  if(!all){box.append(make('p','Расписание появится после следующей синхронизации.'));return}
+  let lessons=all.filter(l=>l.date===now);
+  if(!lessons.length){
+    box.append(make('p','Сегодня уроков нет.'));
+    const next=all.find(l=>l.date>now);
+    if(!next)return;
+    lessons=all.filter(l=>l.date===next.date);
+    box.append(make('p','Ближайшие: '+new Date(next.date+'T12:00:00+03:00').toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'})));
+  }
+  for(const l of lessons){
+    const row=make('div','','lesson');
+    row.append(make('b',l.n),make('span',l.name),make('small',[l.time,l.room&&'каб. '+l.room].filter(Boolean).join(', ')));
+    const found=period.subjects.find(x=>x.name===l.name);
+    if(found)row.onclick=()=>{select(found);$('board').classList.add('open');window.scrollTo(0,0)};
+    box.append(row);
+  }
+}
 function list(){
   const q=$('query').value.toLowerCase().trim();
-  const colors=['#9678f8','#fc9958','#50b1dc','#6ac399','#f27d9e','#608cff'];
   $('count').textContent=period.subjects.length;
   $('list').replaceChildren();
   period.subjects.forEach((s,i)=>{
     if(!s.name.toLowerCase().includes(q))return;
-    const b=action(s.name,()=>{closeList();$('query').value='';select(s);window.scrollTo(0,0)},sub===s?'selected':'');
-    b.style.setProperty('--dot',colors[i%colors.length]);
-    b.setAttribute('aria-pressed',String(s===sub));
-    b.append(make('b',fmt(s.reported??average(s.marks))+(s.mismatch?' *':'')));
+    const value=s.reported??average(s.marks);
+    const b=action('',()=>{$('query').value='';select(s);$('board').classList.add('open');window.scrollTo(0,0)});
+    const info=make('span',s.name);info.append(make('small','Оценок: '+s.marks.length));
+    b.append(info,make('b',fmt(value)+(s.mismatch?' *':''),tone(value)));
     $('list').append(b);
   });
   if(!$('list').childElementCount)$('list').append(make('p','Предмет не найден'));
@@ -58,6 +78,7 @@ function render(){
   const a=average(sub.marks),b=average(sub.marks.concat(added));
   $('now').textContent=fmt(sub.reported??a);
   $('next').textContent=fmt(added.length?b:(sub.reported??a));
+  $('next').className=tone(added.length?b:(sub.reported??a));
   $('next').previousElementSibling.textContent=sub.mismatch?'Прогноз ≈':'Прогноз';
   let note=$('diffNote');
   if(!note){note=make('p','');note.id='diffNote';$('tip').after(note)}
@@ -68,9 +89,6 @@ function render(){
   $('delta').classList.toggle('minus',b<a);
   $('tip').textContent=added.length?'Добавлено в прогноз · '+added.length+'   /   В журнале без изменений':'Нажми на оценку, чтобы увидеть прогноз';
   $('reset').disabled=!added.length;
-  const shown=added.length?b:(sub.reported??a),hero=document.querySelector('.hero');
-  hero.dataset.g=shown==null?'':shown>=4.5?5:shown>=3.5?4:shown>=2.5?3:2;
-  hero.style.setProperty('--pos',shown==null?0:Math.min(1,Math.max(0,(shown-2)/3)));
   $('added').replaceChildren();
   added.forEach(({value,weight},i)=>{
     const chip=action('',()=>{added.splice(i,1);render()});
@@ -112,7 +130,7 @@ function change(){
   $('query').value='';
   select(period.subjects.find(x=>x.name===(sub?.name||'История'))||period.subjects[0]);
 }
-$('period').onchange=change;
+$('period').onchange=()=>{change();closeList();schedule()};
 function load(d){
   const was=period?.label;
   data=d;drafts.clear();
@@ -123,7 +141,7 @@ function load(d){
   $('status').textContent=d.demo?'Демо':'eSchool';
   $('reload').hidden=!!d.demo;
   $('loading').hidden=true;$('board').hidden=false;
-  change();
+  change();schedule();
 }
 const vaultName='ball-key:'+new URL('.',location.href).pathname;
 let remembered=false;
@@ -148,8 +166,8 @@ function vault(op,k){
 }
 function lock(){
   key=null;data=null;period=null;sub=null;drafts.clear();added=[];
-  $('board').hidden=true;$('query').value='';$('weight').value='';
-  for(const id of ['period','list','title','history','added','stamp','now','next','delta','qty','tip','diffNote'])$(id)?.replaceChildren();
+  $('board').hidden=true;$('board').classList.remove('open');$('query').value='';$('weight').value='';
+  for(const id of ['period','today','list','title','history','added','stamp','now','next','delta','qty','tip','diffNote'])$(id)?.replaceChildren();
   promptKey();
 }
 function promptKey(note=''){
