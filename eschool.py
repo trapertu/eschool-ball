@@ -109,6 +109,7 @@ def authenticate(client, login, password):
     uid = state.get('userId') or user.get('userId') or user.get('id') or pos.get('userId')
     if not uid or not str(uid).isdigit():
         raise JournalError('В профиле eSchool нет ID пользователя.')
+    client.profile = user
     return str(uid)
 
 
@@ -272,8 +273,40 @@ def sync(client, login, password, quarters, now):
         print('Данные за четверть проверены.', flush=True)
     if not any(s['marks'] for p in periods for s in p['subjects']):
         raise JournalError('Нет распознанных оценок. Предыдущая выгрузка сохранена.')
-    return dict(periods=periods, updated=now.astimezone(timezone.utc).isoformat(),
+    return dict(periods=periods, schedule=schedule_days(client, now), updated=now.astimezone(timezone.utc).isoformat(),
                 source=hashlib.sha256(('ball-student:' + uid).encode()).hexdigest())
+
+
+def schedule_days(client, now):
+    """Уроки на две недели вперёд. Ошибка здесь не должна ломать оценки."""
+    try:
+        user = getattr(client, 'profile', {})
+        if not user.get('prsId'):
+            return None
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        d1 = int(start.timestamp() * 1000)
+        data = request(client, 'student/getPrsDiary', prsId=user['prsId'],
+                       d1=d1, d2=d1 + 14 * 86400000 - 1)
+        try:
+            rings = rows(request(client, 'dict/ringsUsing', yearId=user['orgYearId']), 'звонки')
+        except JournalError:
+            rings = []
+        rings = {str(s.get('id')): s.get('rings') or [] for s in rings}
+        result = []
+        for lesson in data.get('lesson') or []:
+            item = dict(date=date_time(lesson['date']).strftime('%Y-%m-%d'),
+                        n=lesson.get('numInDay') or 0,
+                        name=str((lesson.get('unit') or {}).get('name') or lesson.get('subject') or 'Урок')[:60],
+                        room=str(lesson.get('classroomShortName') or lesson.get('classroomName') or '')[:40])
+            for ring in rings.get(str(lesson.get('rngId')), []):
+                if str(ring.get('num')) == str(item['n']) and ring.get('date1') is not None:
+                    # Время звонка: берём только часы и минуты по Москве.
+                    item['time'] = datetime.fromtimestamp(ring['date1'] / 1000, MSK).strftime('%H:%M')
+            result.append(item)
+        return sorted(result, key=lambda x: (x['date'], x['n']))
+    except Exception:
+        print('Расписание не загружено.', flush=True)
+        return None
 
 
 def collect(login, password, quarters):
